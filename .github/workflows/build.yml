@@ -1,8 +1,6 @@
 name: Native GlassSwitchDock
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       simulator:
@@ -16,7 +14,7 @@ permissions:
 
 jobs:
   native:
-    runs-on: macos-26-intel
+    runs-on: macos-latest
     timeout-minutes: 60
     env:
       SOURCE_DATE_EPOCH: '0'
@@ -41,14 +39,19 @@ jobs:
         run: python3 tools/test-local.py
       - name: Compile actual-source hooks-free simulator app
         id: smoke
-        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.simulator) && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.simulator && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
         continue-on-error: true
         run: make smoke
       - name: Run simulator regression harness
         id: simulator
-        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.simulator) && steps.smoke.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.simulator && steps.smoke.outcome == 'success' }}
         continue-on-error: true
         run: bash tools/run-ci-simulator.sh
+      - name: Build arm64 rootless package
+        id: arm64
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
+        continue-on-error: true
+        run: make build ARCH=arm64
       - name: Build real arm64e RootHide package
         id: arm64e
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
@@ -58,7 +61,7 @@ jobs:
         id: verify
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
         continue-on-error: true
-        run: make verify
+        run: python3 tools/verify-dist.py arm64 arm64e
       - name: Record every stage outcome before artifact upload
         if: ${{ always() }}
         continue-on-error: true
@@ -66,11 +69,12 @@ jobs:
           SETUP_RESULT: ${{ steps.setup.outcome }}
           SOURCE_RESULT: ${{ steps.source.outcome }}
           INFRA_RESULT: ${{ steps.infra.outcome }}
+          ARM64_RESULT: ${{ steps.arm64.outcome }}
           ARM64E_RESULT: ${{ steps.arm64e.outcome }}
           VERIFY_RESULT: ${{ steps.verify.outcome }}
           SMOKE_RESULT: ${{ steps.smoke.outcome }}
           SIMULATOR_RESULT: ${{ steps.simulator.outcome }}
-          REQUIRE_SIMULATOR: ${{ github.event_name == 'push' || inputs.simulator }}
+          REQUIRE_SIMULATOR: ${{ inputs.simulator }}
         run: python3 tools/ci-result.py
       - name: Upload packages, metadata and all available failure evidence
         if: ${{ always() }}

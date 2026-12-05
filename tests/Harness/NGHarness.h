@@ -13,8 +13,6 @@
 + (BOOL)activate:(UIView *)view;
 + (BOOL)drag:(UIView *)view toOn:(BOOL)on;
 + (NSDictionary *)settings;
-+ (NSDictionary *)presentation:(UIView *)view;
-+ (NSDictionary *)lifecycle:(UIView *)view;
 @end
 
 @interface NGRecorder : NSObject
@@ -53,5 +51,6 @@ FOUNDATION_EXPORT BOOL NGReadOn(id control);
 FOUNDATION_EXPORT void NGWritePreferences(BOOL enabledSwitch, BOOL enabledDock, NSInteger dockStyle);
 FOUNDATION_EXPORT void NGRunSwitchTests(NGRecorder *recorder, UIView *root);
 FOUNDATION_EXPORT void NGRunDockTests(NGRecorder *recorder, UIView *root, dispatch_block_t completion);
+FOUNDATION_EXPORT void NGRunWallpaperTests(NGRecorder *recorder, UIView *root, dispatch_block_t completion);
 FOUNDATION_EXPORT void NGRunResourceTests(NGRecorder *recorder);
 FOUNDATION_EXPORT void NGRefreshFixtureDock(UIView *dock);

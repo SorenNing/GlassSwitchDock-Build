@@ -23,31 +23,11 @@ final class NGTheseusSwitch: UIView {
     }
     required init?(coder: NSCoder) { return nil }
     override var intrinsicContentSize: CGSize { toggle.intrinsicContentSize }
-    override var isHidden: Bool {
-        didSet { if toggle.isHidden != isHidden { toggle.isHidden = isHidden } }
-    }
-    override func willMove(toSuperview newSuperview: UIView?) {
-        if newSuperview !== superview { toggle.isHidden = true }
-        super.willMove(toSuperview: newSuperview)
-    }
-    override func didMoveToSuperview() {
-        super.didMoveToSuperview()
-        toggle.isHidden = isHidden || superview == nil
-    }
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let targetBounds = CGRect(x: 0, y: 0, width: 63, height: 28)
-        let targetCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        if toggle.bounds != targetBounds { toggle.bounds = targetBounds }
-        if toggle.center != targetCenter { toggle.center = targetCenter }
-        if toggle.transform != .identity { toggle.transform = .identity }
-    }
+    override func layoutSubviews() { super.layoutSubviews(); toggle.frame = bounds }
     @objc(setOn:animated:) func setOn(_ value: Bool, animated: Bool) {
         toggle.setOn(value, animated: animated)
     }
-    @objc(setControlEnabled:) func setControlEnabled(_ enabled: Bool) {
-        if toggle.isEnabled != enabled { toggle.isEnabled = enabled }
-    }
+    @objc(setControlEnabled:) func setControlEnabled(_ enabled: Bool) { toggle.isEnabled = enabled }
     override var accessibilityLabel: String? {
         get { toggle.accessibilityLabel }
         set { toggle.accessibilityLabel = newValue }
@@ -57,7 +37,9 @@ final class NGTheseusSwitch: UIView {
 
 @objc(NGClearDockView)
 final class NGClearDockView: TheseusView {
-    @objc var onReady: (() -> Void)?
+    @objc var onReady: (() -> Void)? {
+        didSet { onPresent = onReady }
+    }
     private var lastRadius: CGFloat = -1
     private var lastSize: CGSize = .zero
     private var active = false
@@ -76,7 +58,6 @@ final class NGClearDockView: TheseusView {
         #endif
         continuousUpdate = false
         isOpaque = false
-        onPresent = { [weak self] in self?.onReady?() }
     }
     required init?(coder: NSCoder) { return nil }
 

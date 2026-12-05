@@ -74,12 +74,9 @@ def tests():
     rejects(lambda: macho(fixture(symbol='_MSHookMessageEx'), 'arm64e')); passed.append('direct MSHookMessageEx imports rejected')
     workflow = (ROOT/'.github/workflows/build.yml').read_text()
     assert 'workflow_dispatch:' in workflow and any('runs-on: '+label in workflow for label in ('macos-latest', 'macos-26-intel'))
-    assert '  push:\n    branches: [main]' in workflow
-    assert "(github.event_name == 'push' || inputs.simulator)" in workflow
-    assert "REQUIRE_SIMULATOR: ${{ github.event_name == 'push' || inputs.simulator }}" in workflow
-    assert not any(x in workflow for x in ('  pull_request:', '  schedule:'))
+    assert not any(x in workflow for x in ('  push:', '  pull_request:', '  schedule:'))
     assert 'if: ${{ always() }}' in workflow and 'dist/*.deb' in workflow and 'evidence/**' in workflow
-    passed += ['main push and manual macOS workflow with simulator gate', 'failure evidence upload configured']
+    passed += ['manual-only macOS workflow', 'failure evidence upload configured']
     return passed
 
 

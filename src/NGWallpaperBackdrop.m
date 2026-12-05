@@ -1,4 +1,5 @@
 #import "NGWallpaperBackdrop.h"
+#import "NGWallpaperPolicy.h"
 #import <QuartzCore/QuartzCore.h>
 
 @interface NGWallpaperBitmapLayer : CALayer
@@ -20,7 +21,7 @@ static void NGCollectWallpaperViews(UIView *view, UIView *dock, NSMutableArray<U
     NSString *name = NSStringFromClass(view.class);
     if (!containsDock && [name containsString:@"Wallpaper"] && view.bounds.size.width > 100 && view.bounds.size.height > 100)
         [result addObject:view];
-    for (UIView *child in view.subviews) NGCollectWallpaperViews(child,dock,result);
+    for (UIView *child in view.subviews.reverseObjectEnumerator) NGCollectWallpaperViews(child,dock,result);
 }
 
 static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
@@ -36,12 +37,14 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
         if (pixels[i*4+3] >= 240) opaque++;
         if (MAX(MAX(pixels[i*4],pixels[i*4+1]),pixels[i*4+2]) > 4) lit++;
     }
-    return @{@"valid":@(opaque>=120 && lit>=8),@"opaqueSamples":@(opaque),@"litSamples":@(lit),
+    return @{@"valid":@(opaque>=120),@"opaqueSamples":@(opaque),@"litSamples":@(lit),
              @"checksum":[NSString stringWithFormat:@"%llu",(unsigned long long)checksum]};
 }
 
 @implementation NGWallpaperBackdrop {
     BOOL _hasFrame;
+    NSUInteger _sourceEpoch;
+    CFTimeInterval _lastSuccess;
     NSUInteger _generation;
     NSDictionary *_diagnostics;
     CFTimeInterval _lastCapture;
@@ -57,6 +60,7 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
     NSUInteger _discoveries;
     NSUInteger _unchanged;
     NSUInteger _failures;
+    NSUInteger _trackingDeferrals;
     NSTimeInterval _captureInterval;
 }
 + (Class)layerClass { return NGWallpaperBitmapLayer.class; }
@@ -68,6 +72,15 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
     }
     return self;
 }
+- (NSUInteger)sourceEpoch { return _sourceEpoch; }
+- (void)invalidateSource {
+    _sourceEpoch++; _generation++; _hasFrame=NO;
+    _wallpaperSource=nil; _captureWindow=nil; _lastScreenRect=CGRectZero;
+    _lastPixels=nil; _lastChecksum=nil; _lastCapture=0; _lastDiscovery=0; _lastSuccess=0;
+    _bitmapRenderer=nil;
+    ((NGWallpaperBitmapLayer *)self.layer).bitmap=nil;
+    _diagnostics=@{@"valid":@NO,@"reason":@"Source invalidated; native background until fresh GPU frame"};
+}
 - (BOOL)hasFrame { return _hasFrame; }
 - (NSUInteger)generation { return _generation; }
 - (NSUInteger)captureAttempts { return _attempts; }
@@ -76,6 +89,8 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
     details[@"captureAttempts"]=@(_attempts); details[@"sourceDiscoveries"]=@(_discoveries);
     details[@"unchangedFrames"]=@(_unchanged); details[@"failedAttempts"]=@(_failures);
     details[@"generation"]=@(_generation); details[@"captureInterval"]=@(_captureInterval);
+    details[@"trackingDeferrals"]=@(_trackingDeferrals); details[@"captureScale"]=@(_rendererScale);
+    details[@"sourceEpoch"]=@(_sourceEpoch);
     return details;
 }
 - (void)setCaptureInterval:(NSTimeInterval)value {
@@ -84,21 +99,21 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
 - (NSTimeInterval)captureInterval { return _captureInterval; }
 
 - (BOOL)updateForDock:(UIView *)dock background:(UIView *)background force:(BOOL)force {
+    // UIKit capture stays on main, but never competes with active touch tracking.
+    if (!NSThread.isMainThread) return _hasFrame;
+    if ([NSRunLoop.mainRunLoop.currentMode isEqualToString:UITrackingRunLoopMode]) {
+        _trackingDeferrals++; return _hasFrame;
+    }
     UIWindow *window=dock.window;
     if (!window || !self.superview) return _hasFrame;
-    // Never snapshot UIKit while the user is scrolling or the Dock hierarchy
-    // is animating. Keep the last valid input throughout app/home transitions.
-    if (_hasFrame) {
-        if ([NSRunLoop.currentRunLoop.currentMode isEqualToString:UITrackingRunLoopMode]) return YES;
-        for (UIView *view=dock;view;view=view.superview)
-            if (view.layer.animationKeys.count) return YES;
-    }
     CGRect onScreen=[background convertRect:background.bounds toView:window];
     CGRect capture=CGRectIntersection(CGRectInset(onScreen,-96,-96),window.bounds);
     if (CGRectIsEmpty(capture) || CGRectIsNull(capture)) return _hasFrame;
     CGRect destination=[window convertRect:capture toView:self.superview];
     BOOL geometryChanged=window!=_captureWindow || !CGRectEqualToRect(capture,_lastScreenRect) || !CGRectEqualToRect(self.frame,destination);
     CFTimeInterval now=CACurrentMediaTime();
+    // A stale frame must not survive an inaccessible/replaced wallpaper indefinitely.
+    if (NGWallpaperFrameExpired(_hasFrame,_captureWindow==window,_lastSuccess,now)) [self invalidateSource];
     // All callers, including first-frame recovery, obey the capture budget.
     if (_lastCapture>0 && now-_lastCapture<_captureInterval) return _hasFrame;
     (void)force;
@@ -109,9 +124,11 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
         ![dock isDescendantOfView:cached];
     for (UIView *parent=cached;parent && cachedVisible;parent=parent.superview)
         cachedVisible=!parent.hidden && parent.alpha>0.01;
-    if (cachedVisible) [candidates addObject:cached];
-    // Cache the source identity instead of walking every window on every tick.
-    if (!cachedVisible && (_lastDiscovery==0 || now-_lastDiscovery>=1.0)) {
+    BOOL rediscover=_lastDiscovery==0 || now-_lastDiscovery>=1.0;
+    if (cachedVisible && !rediscover) [candidates addObject:cached];
+    // Re-discover even a still-visible cached source: wallpaper transitions may
+    // leave the old view attached underneath a replacement.
+    if (rediscover) {
         _lastDiscovery=now; _discoveries++;
         NSMutableOrderedSet<UIWindow *> *windows=[NSMutableOrderedSet orderedSetWithObject:window];
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
@@ -122,10 +139,13 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
             NGCollectWallpaperViews(candidate,dock,candidates);
         }
     }
-    CGFloat scale=window.screen.scale;
+    // One input pixel per point; output optics/drawable resolution are unchanged.
+    // Preserve spatial wallpaper detail and the full 96-point refraction margin.
+    CGFloat scale=MIN(window.screen.scale,1.0);
     if (!_bitmapRenderer || !CGSizeEqualToSize(_bitmapRenderer.format.bounds.size,capture.size) || _rendererScale!=scale) {
         UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];
         format.opaque=NO; format.scale=scale;
+        format.preferredRange=UIGraphicsImageRendererFormatRangeStandard;
         _bitmapRenderer=[[UIGraphicsImageRenderer alloc] initWithSize:capture.size format:format];
         _rendererScale=scale;
     }
@@ -136,18 +156,24 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
             if (source==cached) _wallpaperSource=nil;
             continue;
         }
+        NSUInteger captureEpoch=_sourceEpoch;
         __block BOOL drew=NO;
         UIImage *image=[_bitmapRenderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGContextScaleCTM(ctx.CGContext,capture.size.width/rect.size.width,capture.size.height/rect.size.height);
             CGContextTranslateCTM(ctx.CGContext,-rect.origin.x,-rect.origin.y);
             drew=[source drawViewHierarchyInRect:source.bounds afterScreenUpdates:NO];
         }];
+        if (!NGWallpaperCanPublish(captureEpoch,_sourceEpoch,self.superview!=nil,source.window!=nil)) return _hasFrame;
         NSDictionary *inspection=NGInspectWallpaperImage(image);
         if (!drew || ![inspection[@"valid"] boolValue]) {
             if (source==cached) _wallpaperSource=nil;
             continue;
         }
+        if (_wallpaperSource!=source) {
+            _sourceEpoch++; _lastPixels=nil; _lastChecksum=nil;
+        }
         _wallpaperSource=source;
+        _lastSuccess=CACurrentMediaTime();
         // Exact bytes after the small signature check: don't miss a local change
         // just because the mean colour or thumbnail happened to be the same.
         NSData *pixels=CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image.CGImage)));
@@ -163,6 +189,7 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
         _generation++; _hasFrame=YES;
         NSMutableDictionary *details=[inspection mutableCopy]; details[@"sourceClass"]=NSStringFromClass(source.class);
         details[@"captureRect"]=NSStringFromCGRect(capture); details[@"generation"]=@(_generation);
+        details[@"pixelWidth"]=@(CGImageGetWidth(image.CGImage)); details[@"pixelHeight"]=@(CGImageGetHeight(image.CGImage));
         details[@"method"]=@"cached-source wallpaper-only UIKit hierarchy bitmap";
         details[@"lastCaptureMilliseconds"]=@((CACurrentMediaTime()-now)*1000.0); _diagnostics=details;
         _lastCapture=CACurrentMediaTime();

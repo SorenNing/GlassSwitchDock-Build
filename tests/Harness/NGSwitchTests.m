@@ -1,36 +1,4 @@
 #import "NGHarness.h"
-#import <objc/runtime.h>
-
-extern void NGTestInstallSwitchSubclassHooks(void (*installer)(Class,SEL,IMP,IMP *));
-static void NGFixtureInstall(Class cls, SEL sel, IMP replacement, IMP *original) {
-    Method method=class_getInstanceMethod(cls,sel);
-    *original=method_getImplementation(method);
-    class_replaceMethod(cls,sel,replacement,method_getTypeEncoding(method));
-}
-// Deliberately omit super, as an app subclass is allowed to do. This is a
-// synthetic app fixture, not evidence of WeChat's actual control hierarchy.
-@interface NGAppSwitchFixture : UISwitch
-@property(nonatomic) BOOL fixtureOn;
-@property(nonatomic,copy) void (^fixtureAccessibilityWrite)(void);
-@end
-@implementation NGAppSwitchFixture
-- (void)layoutSubviews {}
-- (BOOL)isOn { return self.fixtureOn; }
-- (void)setOn:(BOOL)value { self.fixtureOn=value; }
-- (void)setOn:(BOOL)value animated:(BOOL)animated { self.on=value; [self layoutSubviews]; }
-- (void)setIsAccessibilityElement:(BOOL)value {
-    [super setIsAccessibilityElement:value];
-    if (self.fixtureAccessibilityWrite) self.fixtureAccessibilityWrite();
-}
-@end
-
-@interface NGAppCallbackFixture : NSObject
-@property(nonatomic,copy) void (^callback)(UISwitch *);
-- (void)changed:(UISwitch *)source;
-@end
-@implementation NGAppCallbackFixture
-- (void)changed:(UISwitch *)source { if (self.callback) self.callback(source); }
-@end
 
 static BOOL NGComponentOn(UIView *component, NSInteger style) {
     return [[NGTheseusProbe inspectSwitch:component][@"isOn"] boolValue];
@@ -92,36 +60,6 @@ void NGRunSwitchTests(NGRecorder *r, UIView *root) {
         [r check:fabs(component.bounds.size.width-63) < 0.01 && fabs(component.bounds.size.height-28) < 0.01 && CGAffineTransformIsIdentity(component.transform)
                name:NGID(style, @"original_size_63x28")
            evidence:@{@"bounds": NSStringFromCGRect(component.bounds), @"transform": NSStringFromCGAffineTransform(component.transform)}];
-        a.transform=CGAffineTransformMakeScale(0.7,0.7);
-        NGRefreshSwitch(a); [component.superview layoutIfNeeded];
-        CGRect visible=[component convertRect:component.bounds toView:fixture];
-        [r check:fabs(visible.size.width-63)<0.01 && fabs(visible.size.height-28)<0.01
-               name:NGID(style, @"scaled_host_preserves_visible_size")
-           evidence:@{@"visible":NSStringFromCGRect(visible)}];
-        fixture.transform=CGAffineTransformMakeScale(0.65,0.8);
-        NGRefreshSwitch(a); [component.superview layoutIfNeeded];
-        CGRect windowSize=[component convertRect:component.bounds toView:root.window];
-        [r check:fabs(windowSize.size.width-63)<0.01 && fabs(windowSize.size.height-28)<0.01
-               name:NGID(style, @"scaled_parent_preserves_window_size")
-           evidence:@{@"windowBounds":NSStringFromCGRect(windowSize)}];
-        CGPoint savedCenter = a.center;
-        CGRect savedBounds = a.bounds;
-        a.center = CGPointMake(savedCenter.x + 38, savedCenter.y + 9);
-        a.bounds = CGRectOffset(savedBounds, 7, 3);
-        NGRefreshSwitch(a);
-        CGPoint nativeCenter = [a convertPoint:CGPointMake(CGRectGetMidX(a.bounds), CGRectGetMidY(a.bounds)) toView:root.window];
-        CGPoint overlayCenter = [component convertPoint:CGPointMake(CGRectGetMidX(component.bounds), CGRectGetMidY(component.bounds)) toView:root.window];
-        [r check:hypot(nativeCenter.x-overlayCenter.x,nativeCenter.y-overlayCenter.y)<0.01
-               name:NGID(style, @"moved_host_center_alignment")
-               evidence:@{@"native":NSStringFromCGPoint(nativeCenter), @"overlay":NSStringFromCGPoint(overlayCenter)}];
-        a.bounds = savedBounds; a.center = savedCenter; NGRefreshSwitch(a);
-        NSDictionary *lifecycle = [NGTheseusProbe lifecycle:component];
-        [r check:[lifecycle[@"sharesContainer"] boolValue] && [lifecycle[@"coordinatesMatch"] boolValue] &&
-                 [lifecycle[@"hideInvalidatesPresentation"] boolValue] &&
-                 [lifecycle[@"landedThumbVisible"] boolValue] && [lifecycle[@"reusedThumbVisible"] boolValue]
-               name:NGID(style, @"glass_lifecycle_scaled_parent") evidence:lifecycle];
-        fixture.transform=CGAffineTransformIdentity;
-        a.transform=CGAffineTransformIdentity; NGRefreshSwitch(a);
         [r check:!NGComponentOn(component, style) && NGComponentOn(second, style) && spyA.count == 0
                name:NGID(style, @"initial_sync_silent") evidence:NGState(a, component, style, spyA)];
         BOOL activated = NGInteract(component, style, NO, YES); NGPump(0.18);
@@ -133,16 +71,6 @@ void NGRunSwitchTests(NGRecorder *r, UIView *root) {
         BOOL dragged = NGInteract(component, style, YES, NO); NGPump(0.18);
         [r check:dragged && !a.on && !NGComponentOn(component, style) && spyA.count == 2 && spyA.values.count == 2 && ![spyA.values.lastObject boolValue]
                name:NGID(style, @"drag_commits_exactly_one_native_event") evidence:NGState(a, component, style, spyA)];
-        // Nested native setters/layout callbacks must leave the overlay's old
-        // value intact until the outer animated operation has completed.
-        NGBeginSwitchUpdate(a,YES);
-        [a setOn:YES animated:NO];
-        NGBeginSwitchUpdate(a,NO); NGRefreshSwitch(a); NGEndSwitchUpdate(a);
-        BOOL deferred = !NGComponentOn(component,style);
-        NGEndSwitchUpdate(a);
-        [r check:deferred && NGComponentOn(component,style) && a.on && spyA.count==2
-               name:NGID(style,@"nested_setter_defers_state_sync") evidence:NGState(a,component,style,spyA)];
-        [a setOn:NO animated:NO]; NGRefreshSwitch(a);
         for (NSUInteger i = 0; i < 6; i++) {
             BOOL value = i % 2 == 0;
             [a setOn:value animated:i % 2]; NGRefreshSwitch(a); NGPump(0.025);
@@ -205,64 +133,6 @@ void NGRunSwitchTests(NGRecorder *r, UIView *root) {
            evidence:@{@"alpha": @(a.alpha), @"interaction": @(a.userInteractionEnabled), @"accessibilityElement": @(a.isAccessibilityElement)}];
         a.alpha = 1; a.userInteractionEnabled = YES; a.isAccessibilityElement = YES;
     }
-    NGWritePreferences(YES, NO, 0);
-    NGTestInstallSwitchSubclassHooks(NGFixtureInstall);
-    NGAppSwitchFixture *appSwitch=[[NGAppSwitchFixture alloc] initWithFrame:CGRectMake(22,100,63,28)];
-    [fixture addSubview:appSwitch]; [appSwitch layoutSubviews];
-    UIView *appComponent=NGSwitchComponent(appSwitch,fixture,0);
-    [appSwitch setOn:YES animated:YES];
-    [r check:appComponent && NGComponentOn(appComponent,0) && appSwitch.on
-           name:@"switch.theseus.subclass_override_without_super"
-           evidence:@{@"sourceClass":NSStringFromClass(appSwitch.class),@"componentFound":@(appComponent!=nil),@"on":@(appSwitch.on)}];
-    __block BOOL finalRefreshDeferred=NO;
-    __weak NGAppSwitchFixture *weakAppSwitch=appSwitch;
-    appSwitch.isAccessibilityElement=YES;
-    appSwitch.fixtureAccessibilityWrite=^{
-        NGAppSwitchFixture *source=weakAppSwitch;
-        source.on=NO;
-        finalRefreshDeferred=NGComponentOn(appComponent,0);
-    };
-    NGBeginSwitchUpdate(appSwitch,YES); NGEndSwitchUpdate(appSwitch);
-    appSwitch.fixtureAccessibilityWrite=nil;
-    [r check:finalRefreshDeferred && !NGComponentOn(appComponent,0) && !appSwitch.on
-           name:@"switch.theseus.final_refresh_nested_setter_defers_sync"
-           evidence:@{@"deferred":@(finalRefreshDeferred),@"on":@(appSwitch.on)}];
-    NGEventSpy *appSpy=[NGEventSpy new];
-    NGAppCallbackFixture *target=[NGAppCallbackFixture new];
-    [appSwitch addTarget:appSpy action:@selector(changed:) forControlEvents:UIControlEventValueChanged];
-    [appSwitch addTarget:target action:@selector(changed:) forControlEvents:UIControlEventValueChanged];
-    NSArray<NSString *> *callbackCases=@[@"callback_accept_same_state", @"callback_transient_reject_then_accept", @"callback_reject_restores_state"];
-    for (NSUInteger mode=0; mode<callbackCases.count; mode++) {
-        [appSwitch setOn:NO animated:NO];
-        NGPump(0.2);
-        NSUInteger beforeEvents=appSpy.count;
-        __block BOOL preserved=YES, observed=NO;
-        target.callback=^(UISwitch *source) {
-            NSDictionary *before=[NGTheseusProbe presentation:appComponent];
-            observed=[before[@"lensVisible"] boolValue];
-            if (mode!=0) {
-                [source setOn:NO animated:NO]; [source layoutSubviews];
-                preserved=preserved && NGComponentOn(appComponent,0) &&
-                    [[NGTheseusProbe presentation:appComponent] isEqual:before];
-            }
-            if (mode!=2) [source setOn:YES animated:NO];
-            [source setOn:source.on animated:NO]; [source layoutSubviews];
-            preserved=preserved && NGComponentOn(appComponent,0) &&
-                [[NGTheseusProbe presentation:appComponent] isEqual:before];
-        };
-        BOOL interacted=[NGTheseusProbe drag:appComponent toOn:YES];
-        target.callback=nil;
-        BOOL accepted=mode!=2;
-        BOOL targetMatches=[[NGTheseusProbe presentation:appComponent][@"releaseTargetMatchesState"] boolValue];
-        [r check:interacted && observed && preserved && targetMatches && appSwitch.on==accepted &&
-                 NGComponentOn(appComponent,0)==accepted && appSpy.count==beforeEvents+1
-               name:NGID(0,callbackCases[mode])
-               evidence:@{@"presentationObserved":@(observed),@"preservedDuringTargets":@(preserved),
-                          @"accepted":@(accepted),@"events":@(appSpy.count-beforeEvents),
-                          @"sourceOn":@(appSwitch.on),@"componentOn":@(NGComponentOn(appComponent,0))}];
-    }
-    [appSwitch removeTarget:target action:@selector(changed:) forControlEvents:UIControlEventValueChanged];
-    NGRemoveSwitch(appSwitch); [appSwitch removeFromSuperview];
     NGWritePreferences(NO, NO, 0); NGRemoveSwitch(a); NGRemoveSwitch(b);
     [fixture removeFromSuperview];
 }
