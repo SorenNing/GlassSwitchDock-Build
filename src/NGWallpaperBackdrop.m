@@ -6,6 +6,10 @@
 @property(nonatomic,strong) UIImage *bitmap;
 @end
 @implementation NGWallpaperBitmapLayer
+- (instancetype)initWithLayer:(id)layer {
+    if ((self=[super initWithLayer:layer]) && [layer isKindOfClass:NGWallpaperBitmapLayer.class]) self.bitmap=((NGWallpaperBitmapLayer *)layer).bitmap;
+    return self;
+}
 - (void)renderInContext:(CGContextRef)context {
     // Both original engines call this method. No screen or glass is read here.
     if (!self.bitmap) return;
@@ -15,13 +19,14 @@
 }
 @end
 
-static void NGCollectWallpaperViews(UIView *view, UIView *dock, NSMutableArray<UIView *> *result) {
-    if (!view || view == dock || view.hidden || view.alpha <= 0.01 || [view isKindOfClass:NGWallpaperBackdrop.class]) return;
+static void NGCollectWallpaperViews(UIView *view, UIView *dock, NSMutableArray<UIView *> *result, NSUInteger *budget) {
+    if (!view || !*budget || result.count>=8 || view == dock || view.hidden || view.alpha <= 0.01 || [view isKindOfClass:NGWallpaperBackdrop.class]) return;
+    (*budget)--;
     BOOL containsDock = [dock isDescendantOfView:view];
     NSString *name = NSStringFromClass(view.class);
     if (!containsDock && [name containsString:@"Wallpaper"] && view.bounds.size.width > 100 && view.bounds.size.height > 100)
         [result addObject:view];
-    for (UIView *child in view.subviews.reverseObjectEnumerator) NGCollectWallpaperViews(child,dock,result);
+    for (UIView *child in view.subviews.reverseObjectEnumerator) NGCollectWallpaperViews(child,dock,result,budget);
 }
 
 static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
@@ -43,6 +48,7 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
 
 @implementation NGWallpaperBackdrop {
     BOOL _hasFrame;
+    BOOL _capturing;
     NSUInteger _sourceEpoch;
     CFTimeInterval _lastSuccess;
     NSUInteger _generation;
@@ -100,7 +106,7 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
 
 - (BOOL)updateForDock:(UIView *)dock background:(UIView *)background force:(BOOL)force {
     // UIKit capture stays on main, but never competes with active touch tracking.
-    if (!NSThread.isMainThread) return _hasFrame;
+    if (!NSThread.isMainThread || _capturing) return _hasFrame;
     if ([NSRunLoop.mainRunLoop.currentMode isEqualToString:UITrackingRunLoopMode]) {
         _trackingDeferrals++; return _hasFrame;
     }
@@ -134,9 +140,15 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
             if ([scene isKindOfClass:UIWindowScene.class]) [windows addObjectsFromArray:((UIWindowScene *)scene).windows];
         [windows addObjectsFromArray:UIApplication.sharedApplication.windows];
-        for (UIWindow *candidate in windows) {
+        NSArray<UIWindow *> *ordered=[windows.array sortedArrayUsingComparator:^NSComparisonResult(UIWindow *a,UIWindow *b) {
+            if (a.windowLevel>b.windowLevel) return NSOrderedAscending;
+            if (a.windowLevel<b.windowLevel) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        NSUInteger budget=1600;
+        for (UIWindow *candidate in ordered) {
             if (candidate.hidden || candidate.alpha<=0.01 || candidate.screen!=window.screen) continue;
-            NGCollectWallpaperViews(candidate,dock,candidates);
+            NGCollectWallpaperViews(candidate,dock,candidates,&budget);
         }
     }
     // One input pixel per point; output optics/drawable resolution are unchanged.
@@ -149,6 +161,7 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
         _bitmapRenderer=[[UIGraphicsImageRenderer alloc] initWithSize:capture.size format:format];
         _rendererScale=scale;
     }
+    NSUInteger hierarchyAttempts=0;
     for (UIView *source in candidates) {
         CGRect rect=[window convertRect:capture toView:source];
         CGRect visible=CGRectIntersection(rect,source.bounds);
@@ -157,12 +170,29 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
             continue;
         }
         NSUInteger captureEpoch=_sourceEpoch;
-        __block BOOL drew=NO;
-        UIImage *image=[_bitmapRenderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextScaleCTM(ctx.CGContext,capture.size.width/rect.size.width,capture.size.height/rect.size.height);
-            CGContextTranslateCTM(ctx.CGContext,-rect.origin.x,-rect.origin.y);
-            drew=[source drawViewHierarchyInRect:source.bounds afterScreenUpdates:NO];
-        }];
+        __block BOOL drew=YES;
+        UIGraphicsImageRenderer *renderer=_bitmapRenderer;
+        UIImage *image=nil;
+        _capturing=YES;
+        @try {
+            // Prefer actual backing pixels. Remote render-server wallpaper may be
+            // blank here; one hierarchy fallback below is required, not a static substitute.
+            image=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                CGContextScaleCTM(ctx.CGContext,capture.size.width/rect.size.width,capture.size.height/rect.size.height);
+                CGContextTranslateCTM(ctx.CGContext,-rect.origin.x,-rect.origin.y);
+                [source.layer renderInContext:ctx.CGContext];
+            }];
+            if (![NGInspectWallpaperImage(image)[@"valid"] boolValue] && hierarchyAttempts++<2) {
+                image=[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                    CGContextScaleCTM(ctx.CGContext,capture.size.width/rect.size.width,capture.size.height/rect.size.height);
+                    CGContextTranslateCTM(ctx.CGContext,-rect.origin.x,-rect.origin.y);
+                    drew=[source drawViewHierarchyInRect:source.bounds afterScreenUpdates:NO];
+                }];
+            }
+#ifdef NG_TESTING
+            if (self.captureWillPublish) self.captureWillPublish();
+#endif
+        } @finally { _capturing=NO; }
         if (!NGWallpaperCanPublish(captureEpoch,_sourceEpoch,self.superview!=nil,source.window!=nil)) return _hasFrame;
         NSDictionary *inspection=NGInspectWallpaperImage(image);
         if (!drew || ![inspection[@"valid"] boolValue]) {

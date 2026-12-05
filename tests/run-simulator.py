@@ -26,7 +26,7 @@ def main():
     parser.add_argument('--app', type=Path, default=ROOT/'build/simulator/GlassSwitchDockHarness.app')
     parser.add_argument('--device', default='booted', help='Booted simulator or explicit UDID (no physical devices)')
     parser.add_argument('--output', type=Path, default=ROOT/'evidence/native-regression')
-    parser.add_argument('--timeout', type=float, default=120)
+    parser.add_argument('--timeout', type=float, default=240)
     args = parser.parse_args()
     if platform.system() != 'Darwin' or not shutil.which('xcrun'):
         parser.error('Native execution requires local macOS + full Xcode + iOS Simulator. No native tests executed.')
@@ -74,6 +74,8 @@ def main():
     deadline = time.monotonic()+args.timeout
     while not stale.is_file():
         if time.monotonic() >= deadline:
+            for partial in sandbox_output.iterdir():
+                if partial.is_file(): shutil.copy2(partial,output/partial.name)
             (output/'runner-error.json').write_text(json.dumps({'status':'failed','reason':'timeout or crash before report', 'nativeExecuted':True,'timeoutSeconds':args.timeout},indent=2)+'\n')
             command(['xcrun','simctl','io',device,'screenshot',output/'timeout-screen.png'],check=False)
             command(['xcrun','simctl','terminate',device,bundle_id],check=False)

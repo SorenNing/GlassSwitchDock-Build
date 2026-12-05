@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PINNED = {'Theseus':'71ca1c127a4e7fe3387361f160c4890dbd427f66',
           'Glassify':'a8e52aa9c015502fb68d5f81687698f11df6977d'}
-KEYS = {'enabledSwitch','enabledDock','dockStyle'}
+KEYS = {'enabledDock','dockStyle'}
 
 def text(path): return (ROOT/path).read_text()
 def specs():
@@ -34,9 +34,9 @@ class Structure(unittest.TestCase):
         self.assertEqual(len(list((ROOT/'Vendor/Theseus/Sources').rglob('*.metal'))),1)
         self.assertEqual(len(list((ROOT/'Vendor/Glassify/Sources/Glassify/Core').glob('*.cpp'))),4)
         self.assertEqual(len(list((ROOT/'Vendor/Glassify/Sources/Glassify/Platform').glob('*.mm'))),16)
-    def test_exactly_three_settings_one_domain(self):
+    def test_exactly_two_dock_settings_one_domain(self):
         values=[s for s in specs() if s.get('key')]
-        self.assertEqual(len(values),3); self.assertEqual({s['key'] for s in values},KEYS)
+        self.assertEqual(len(values),2); self.assertEqual({s['key'] for s in values},KEYS)
         self.assertEqual({s['defaults'] for s in values},{'com.ning.glassswitchdock'})
         for spec in values:
             with self.subTest(key=spec['key']):
@@ -48,19 +48,33 @@ class Structure(unittest.TestCase):
         self.assertEqual(len(list((ROOT/'prefs/Resources').glob('entry.plist'))),1)
         info=plistlib.loads((ROOT/'prefs/Resources/Info.plist').read_bytes())
         self.assertEqual(info['CFBundleExecutable'],'GlassSwitchDockPrefs')
-    def test_original_control_bridge_and_no_parameter_overrides(self):
+    def test_no_liquid_switch_runtime_or_compiled_vendor_control(self):
         bridge=text('src/TheseusBridge.swift')
-        self.assertRegex(bridge,r'class\s+NGTheseusSwitch\s*:\s*UIView')
-        self.assertRegex(bridge,r'\bTheseusSwitch\s*\(')
-        switch=bridge.split('@objc(NGClearDockView)')[0]
-        self.assertNotRegex(switch,r'\.(?:layout|glassMaterial|onTintColor|offTintColor|thumbTintColor)\s*(?:\.[A-Za-z]+\s*)?=')
-        self.assertIn('toggle.onValueChanged',switch); self.assertIn('setOn:animated:',switch)
         self.assertIn('TheseusConfiguration.clear',bridge)
-        core='\n'.join(p.read_text() for p in (ROOT/'src').glob('*') if p.suffix in {'.m','.mm','.swift','.h'})
-        self.assertNotRegex(core,r'glassStyle\s*=\s*\.iOS26|iosVersionOverride\s*=|tierOverride\s*=|refractionQualityOverride\s*=')
-        self.assertNotRegex(core,r'UIFont|setFont:|\.font\s*=|\bappearance\s*\]|UIAppearance|DNToggleView|daynight')
-        self.assertNotIn('GLSSwitch',text('src/NGSwitch.m'))
-        self.assertNotIn('NGSwitchStyle',text('src/Bridge.h'))
+        for p in (ROOT/'src').glob('*'):
+            if p.suffix in {'.m','.mm','.swift','.h'}:
+                for token in ('enabledSwitch','NGRefreshSwitch','NGTheseusSwitch','TheseusSwitch()','NGSwitchComponent'):
+                    self.assertNotIn(token,p.read_text(),str(p))
+        self.assertFalse((ROOT/'src/NGSwitch.m').exists())
+        self.assertFalse((ROOT/'tests/Harness/NGSwitchTests.m').exists())
+        self.assertIn("('TheseusSwitch.swift', 'TheseusSlider.swift')",text('tools/project.py'))
+        self.assertNotRegex(bridge,r'glassStyle\s*=\s*\.iOS26|iosVersionOverride\s*=|tierOverride\s*=')
+        self.assertIn('config.captureMethod = .layerRendering',bridge)
+        self.assertNotIn('metalLayer == nil { onReady?()',bridge)
+    def test_springboard_only_hook_gate_and_local_materialization(self):
+        filt=plistlib.loads((ROOT/'src/Filter.plist').read_bytes())
+        self.assertEqual(filt,{'Filter':{'Bundles':['com.apple.springboard']}})
+        tweak=text('src/Tweak.m')
+        self.assertIn('if (!NGIsSpringBoard()) return;',tweak)
+        self.assertIn('!original || *original',tweak)
+        self.assertIn('class_addMethod(cls,sel',tweak)
+        self.assertIn('NGInstallPrefix()',tweak)
+        self.assertIn('NGFindExistingDocks',tweak)
+        self.assertIn('attempt<4',tweak)
+        self.assertNotIn('UISwitch.class',tweak)
+        self.assertNotIn('gNGDockAppPaused',text('src/NGDockLifecycle.h')+text('src/NGDock.mm'))
+        self.assertLess(tweak.index('static void NGDockLayout'),tweak.index('void NGInstallDockHooks'))
+        self.assertLess(text('src/NGDockLifecycle.h').index('static void NGDockResetAll(void);'),text('src/NGDockLifecycle.h').index('NGDockResetAll();'))
     def test_material_defaults_and_no_demo_controls(self):
         dock=text('src/NGDock.mm')
         self.assertIn('GLSGlassStyleClear',dock); self.assertIn('UIColor.secondarySystemFillColor',dock)
@@ -70,7 +84,7 @@ class Structure(unittest.TestCase):
         self.assertNotRegex(dock,r'blurLodBias\s*=|frost\s*=|adaptsColorScheme\s*=')
     def test_runtime_resource_and_test_isolation_contract(self):
         bridge=text('src/Bridge.h')
-        for function in ('NGRefreshSwitch','NGRemoveSwitch','NGSyncSwitch','NGRefreshDock','NGRemoveDock','NGRefreshDocks','NGPreferencesReload','NGStorePreference','NGBundleResources','NGBundleGlassify'):
+        for function in ('NGRefreshDock','NGRemoveDock','NGRefreshDocks','NGPreferencesReload','NGStorePreference','NGBundleResources','NGBundleGlassify'):
             self.assertIn(function+'(',bridge)
         resources=text('src/NGResources.m')
         self.assertIn('GlassSwitchDockResources.bundle',resources); self.assertIn('GlassifyShaders.bundle',resources)
@@ -78,16 +92,22 @@ class Structure(unittest.TestCase):
         self.assertIn('NGBundleGlassify',text('src/resource_bundle_accessor.h'))
         tweak=text('src/Tweak.m')
         self.assertRegex(tweak,r'(?s)#ifndef NG_TESTING\s*__attribute__\s*\(\(constructor\)\)')
-    def test_harness_uses_original_actions_not_callback_fakes(self):
-        probe=text('tests/Harness/NGTheseusProbe.swift'); fixture=text('tests/Harness/NGHarness.m')
-        for value in ('control.accessibilityActivate()','control.scriptedTouchBegan','control.scriptedTouchMoved','control.scriptedTouchEnded','glass.captureSnapshot'):
-            self.assertIn(value,probe)
-        for value in ('NGStorePreference',):
-            self.assertIn(value,fixture)
-        self.assertNotRegex(probe+fixture,r'\.onChanged\?\(|setOnChanged:|onValueChanged\?\(')
-        for name in ('main.m','NGSwitchTests.m','NGDockTests.m','NGResourceTests.m','NGTheseusProbe.swift'):
-            self.assertTrue((ROOT/'tests/Harness'/name).is_file())
+    def test_real_gpu_and_hook_harness_remains_strict(self):
+        self.assertIn('glass.captureSnapshot',text('tests/Harness/NGTheseusProbe.swift'))
         self.assertIn('actual_shader_execution_readback',text('tests/Harness/NGResourceTests.m'))
         self.assertIn('backdrop_change_changes_real_gpu_pixels',text('tests/Harness/NGDockTests.m'))
+        self.assertIn('NGTestInstallDockHooks();',text('tests/Harness/NGHookTests.m'))
+        self.assertIn('hooks.window_layout_reaches_binding',text('tests/validate-report.py'))
+        self.assertIn('validate-report.py',text('tools/ci-result.py'))
+        self.assertIn('progress.json',text('tests/run-simulator.py')+text('tests/Harness/NGHarness.m'))
+    def test_wallpaper_reentrant_capture_retains_renderer_and_epoch(self):
+        source=text('src/NGWallpaperBackdrop.m')
+        self.assertIn('UIGraphicsImageRenderer *renderer=_bitmapRenderer;',source)
+        self.assertIn('!NSThread.isMainThread || _capturing',source)
+        self.assertIn('@finally { _capturing=NO; }',source)
+        self.assertIn('hierarchyAttempts++<2',source)
+        self.assertIn('[source.layer renderInContext:',source)
+        self.assertIn('drawViewHierarchyInRect:source.bounds afterScreenUpdates:NO',source)
+        self.assertIn('initWithLayer:',source)
 
 if __name__=='__main__': unittest.main()

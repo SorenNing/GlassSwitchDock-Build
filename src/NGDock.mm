@@ -33,7 +33,7 @@ static UIView *NGDockBackground(UIView *dock) {
             if ([object isKindOfClass:UIView.class] && object != dock) return object;
         }
     }
-    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView"]) {
+    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView", @"_platterView"]) {
         Ivar ivar = class_getInstanceVariable(dock.class,name.UTF8String);
         if (ivar && ivar_getTypeEncoding(ivar)[0] == '@') {
             id object = object_getIvar(dock,ivar);
@@ -89,7 +89,7 @@ void NGRemoveDock(UIView *dock) {
 
 static BOOL NGDockVisible(NGDockBinding *binding) {
     UIView *dock=binding.dock;
-    if (gNGDockAppPaused || gNGDockLocked || !dock.window || binding.background.hidden || dock.window.hidden) return NO;
+    if (gNGDockLocked || !dock.window || binding.background.hidden || dock.window.hidden) return NO;
     for (UIView *v=dock;v;v=v.superview) {
         CALayer *shown=v.layer.presentationLayer ?: v.layer;
         if (v.hidden || shown.opacity<=0.01) return NO;
@@ -102,7 +102,14 @@ static void NGDockSetVisibility(NGDockBinding *binding, BOOL ready) {
     [UIView performWithoutAnimation:^{
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         CGFloat nativeAlpha=ready ? 0 : binding.backgroundAlpha;
-        CGFloat glassAlpha=ready ? binding.backgroundAlpha : 0;
+        CGFloat glassAlpha=ready ? binding.backgroundAlpha : 0.001;
+        if (binding.background.superview && binding.background.superview==binding.glass.superview) {
+            NSArray *siblings=binding.background.superview.subviews;
+            NSUInteger nativeIndex=[siblings indexOfObjectIdenticalTo:binding.background];
+            NSUInteger glassIndex=[siblings indexOfObjectIdenticalTo:binding.glass];
+            if (ready && glassIndex<nativeIndex) [binding.background.superview insertSubview:binding.glass aboveSubview:binding.background];
+            else if (!ready && glassIndex>nativeIndex) [binding.background.superview insertSubview:binding.glass belowSubview:binding.background];
+        }
         if (binding.background.alpha!=nativeAlpha) binding.background.alpha=nativeAlpha;
         if (binding.glass.alpha!=glassAlpha) binding.glass.alpha=glassAlpha;
         [CATransaction commit];
@@ -166,6 +173,7 @@ static void NGDockUpdateBackdrop(NGDockBinding *binding, BOOL force) {
             __weak NGDockBinding *weak=binding;
             [component setOnReady:^{ NGDockMarkReady(weak,token); }];
             if (geometryChanged) [component configureWithRadius:binding.radius source:binding.wallpaper excluded:@[]];
+            [binding.glass layoutIfNeeded];
             [component setRenderingActive:YES];
             [component invalidateBackdrop];
         } else {
@@ -264,9 +272,9 @@ NSDictionary *NGDockDiagnostics(UIView *dock) {
 void NGRefreshDock(UIView *dock) {
     if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return;
     [NGSeenDocks() addObject:dock];
-    if (gNGDockAppPaused || gNGDockLocked || !NGDockEnabled() || !dock.window) { NGRemoveDock(dock); return; }
+    if (gNGDockLocked || !NGDockEnabled() || !dock.window) { NGRemoveDock(dock); return; }
     UIView *background = NGDockBackground(dock);
-    if (!background.superview || ![background isDescendantOfView:dock] || CGRectIsEmpty(background.bounds)) return;
+    if (!background.superview || ![background isDescendantOfView:dock] || CGRectIsEmpty(background.bounds)) { NGRemoveDock(dock); return; }
     NGDockBinding *binding = objc_getAssociatedObject(dock,&kNGDockBindingKey);
     if (binding.updating) return;
     NSInteger style = NGDockStyle();
@@ -300,8 +308,8 @@ void NGRefreshDock(UIView *dock) {
         binding.glass.isAccessibilityElement = NO;
         binding.glass.userInteractionEnabled = NO;
         objc_setAssociatedObject(dock,&kNGDockBindingKey,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        binding.glass.alpha=0;
-        [background.superview insertSubview:binding.glass aboveSubview:background];
+        binding.glass.alpha=0.001;
+        [background.superview insertSubview:binding.glass belowSubview:background];
 
     }
     UIView *glass = binding.glass;
@@ -334,7 +342,7 @@ void NGRefreshDock(UIView *dock) {
 static void NGDockResetAll(void) {
     for (UIView *dock in NGSeenDocks().allObjects) {
         NGRemoveDock(dock);
-        if (!gNGDockAppPaused && !gNGDockLocked) NGRefreshDock(dock);
+        if (!gNGDockLocked) NGRefreshDock(dock);
     }
 }
 

@@ -1,9 +1,9 @@
 {
-  "name": "GlassSwitchDock",
+  "name": "GlassDynamicDock",
   "package": "com.ning.glassswitchdock",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "author": "Ning&Vadim Drobinin&Hung Phan",
-  "repository": "https://github.com/Ningios/GlassSwitchDock",
+  "repository": "https://github.com/SorenNing/GlassSwitchDock-Build",
   "deployment": "15.0",
   "frameworks": [
     "Foundation",

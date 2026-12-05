@@ -5,23 +5,6 @@ import Metal
 // Read-only introspection plus vendor-supplied scriptedTouch entry points.
 @objc(NGTheseusProbe)
 final class NGTheseusProbe: NSObject {
-    @objc static func inspectSwitch(_ view: UIView) -> NSDictionary {
-        guard let control = view as? TheseusSwitch else { return ["error": "not original TheseusSwitch"] }
-        let fresh = TheseusSwitch(frame: CGRect(x: 0, y: 0, width: 63, height: 28))
-        return ["class": NSStringFromClass(type(of: control)),
-                "isOn": control.isOn,
-                "layout": String(reflecting: control.layout),
-                "defaultLayout": String(reflecting: fresh.layout),
-                "layoutUnmodified": String(reflecting: control.layout) == String(reflecting: fresh.layout),
-                "materialUnmodified": control.glassMaterial == fresh.glassMaterial,
-                "onTintUnmodified": control.onTintColor.isEqual(fresh.onTintColor),
-                "offTintUnmodified": control.offTintColor.isEqual(fresh.offTintColor),
-                "thumbTintUnmodified": control.thumbTintColor.isEqual(fresh.thumbTintColor),
-                "width": control.bounds.width, "height": control.bounds.height,
-                "intrinsicWidth": control.intrinsicContentSize.width,
-                "intrinsicHeight": control.intrinsicContentSize.height]
-    }
-
     @objc static func inspectClear(_ view: UIView) -> NSDictionary {
         guard let glass = view as? TheseusView else { return ["error": "not original TheseusView"] }
         let original = TheseusConfiguration.clear
@@ -61,7 +44,7 @@ final class NGTheseusProbe: NSObject {
                                    "mismatches": mismatches, "actual": actual, "expected": reference,
                                    "isRendering": glass.isRendering,
                                    "captureMethod": String(describing: glass.configuration.captureMethod),
-                                   "captureBackendExpected": String(describing: TheseusCapability.isDeviceSupported ? CaptureMethod.layerRendering : CaptureMethod.surfaceBased),
+                                   "captureBackendExpected": String(describing: CaptureMethod.layerRendering),
                                    "cornerRadius": glass.configuration.shape.cornerRadius,
                                    "continuousCapsule": glass.configuration.shape.continuousCapsule,
                                    "snapshotReady": glass.captureSnapshot != nil,
@@ -90,20 +73,6 @@ final class NGTheseusProbe: NSObject {
         }
         return ["ready": true, "checksum": String(hash), "bytes": bytes.count,
                 "width": image.width, "height": image.height, "wrotePNG": wrote]
-    }
-
-    @objc static func activate(_ view: UIView) -> Bool {
-        guard let control = view as? TheseusSwitch else { return false }
-        return control.accessibilityActivate()
-    }
-
-    @objc static func drag(_ view: UIView, toOn: Bool) -> Bool {
-        guard let control = view as? TheseusSwitch else { return false }
-        let start = CGPoint(x: control.isOn ? 43 : 20, y: 14)
-        control.scriptedTouchBegan(at: start)
-        control.scriptedTouchMoved(to: CGPoint(x: toOn ? 62 : 1, y: 14))
-        control.scriptedTouchEnded()
-        return true
     }
 
     @objc static func settings() -> NSDictionary {

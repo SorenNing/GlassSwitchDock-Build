@@ -1,76 +1,87 @@
 #import "Bridge.h"
 #import <objc/runtime.h>
-#import <objc/message.h>
 #import <dlfcn.h>
 
+// Declarations precede every use. No UIKit-wide method or control is hooked.
 typedef void (*NGHookFunction)(Class, SEL, IMP, IMP *);
 static NGHookFunction gNGHook;
-static void (*gSWLayout)(id,SEL), (*gSWWindow)(id,SEL), (*gSWParent)(id,SEL);
-static void (*gSWOn)(id,SEL,BOOL), (*gSWEnabled)(id,SEL,BOOL), (*gSWHidden)(id,SEL,BOOL);
-static void (*gSWAlpha)(id,SEL,CGFloat), (*gSWInteraction)(id,SEL,BOOL);
-static void (*gSWOnAnimated)(id,SEL,BOOL,BOOL);
 static void (*gDockLayout)(id,SEL), (*gDockWindow)(id,SEL);
 static void (*gFloatingLayout)(id,SEL), (*gFloatingWindow)(id,SEL);
-
-static void NGSwitchLayout(UISwitch *s,SEL c) { if (gSWLayout) gSWLayout(s,c); NGRefreshSwitch(s); }
-static void NGSwitchWindow(UISwitch *s,SEL c) { if (gSWWindow) gSWWindow(s,c); NGRefreshSwitch(s); }
-static void NGSwitchParent(UISwitch *s,SEL c) { if (gSWParent) gSWParent(s,c); NGRefreshSwitch(s); }
-static void NGSwitchOn(UISwitch *s,SEL c,BOOL v) { if (gSWOn) gSWOn(s,c,v); NGSyncSwitch(s,NO); }
-static void NGSwitchOnAnimated(UISwitch *s,SEL c,BOOL v,BOOL a) { if (gSWOnAnimated) gSWOnAnimated(s,c,v,a); NGSyncSwitch(s,a); }
-static void NGHookSwitchEnabled(UISwitch *s,SEL c,BOOL v) { if (gSWEnabled) gSWEnabled(s,c,v); NGSyncSwitch(s,NO); }
-static void NGSwitchHidden(UISwitch *s,SEL c,BOOL v) { if (gSWHidden) gSWHidden(s,c,v); NGRefreshSwitch(s); }
-static void NGSwitchAlpha(UISwitch *s,SEL c,CGFloat v) { BOOL replaced=NGHandleSwitchAlpha(s,v); if (gSWAlpha) gSWAlpha(s,c,replaced?0:v); }
-static void NGSwitchInteraction(UISwitch *s,SEL c,BOOL v) { if (gSWInteraction) gSWInteraction(s,c,v); NGRefreshSwitch(s); }
 static void NGDockLayout(UIView *s,SEL c) { if (gDockLayout) gDockLayout(s,c); NGRefreshDock(s); }
 static void NGDockWindow(UIView *s,SEL c) { if (gDockWindow) gDockWindow(s,c); NGRefreshDock(s); }
 static void NGFloatingLayout(UIView *s,SEL c) { if (gFloatingLayout) gFloatingLayout(s,c); NGRefreshDock(s); }
 static void NGFloatingWindow(UIView *s,SEL c) { if (gFloatingWindow) gFloatingWindow(s,c); NGRefreshDock(s); }
-
+static BOOL NGIsSpringBoard(void) {
+    NSString *bundle=NSBundle.mainBundle.bundleIdentifier;
+    return [bundle isEqualToString:@"com.apple.springboard"] ||
+        (!bundle.length && [NSProcessInfo.processInfo.processName isEqualToString:@"SpringBoard"]);
+}
 static void NGInstallMethod(Class cls, SEL sel, IMP replacement, IMP *original) {
     if (!cls || !gNGHook || !replacement || !original || *original) return;
-    Method method = class_getInstanceMethod(cls,sel); if (!method) return;
-    // Materialize inherited methods on this class instead of mutating UIView.
+    Method method=class_getInstanceMethod(cls,sel); if (!method) return;
+    // Materialize an inherited method locally; never replace UIView's method.
     class_addMethod(cls,sel,method_getImplementation(method),method_getTypeEncoding(method));
     gNGHook(cls,sel,replacement,original);
 }
-
-static void NGChanged(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef info) {
+void NGInstallDockHooks(void) {
+#ifndef NG_TESTING
+    if (!NGIsSpringBoard()) return;
+#endif
+    if (!gNGHook) {
+        gNGHook=(NGHookFunction)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
+        NSMutableArray<NSString *> *paths=[NSMutableArray array];
+        NSString *prefix=NGInstallPrefix();
+        if (prefix.length) [paths addObject:[prefix stringByAppendingPathComponent:@"usr/lib/libsubstrate.dylib"]];
+        [paths addObjectsFromArray:@[@"/usr/lib/libsubstrate.dylib",@"/var/jb/usr/lib/libsubstrate.dylib",
+            @"/usr/lib/libellekit.dylib",@"/var/jb/usr/lib/libellekit.dylib"]];
+        for (NSString *path in paths) {
+            if (gNGHook) break;
+            void *handle=dlopen(path.UTF8String,RTLD_NOW|RTLD_LOCAL);
+            if (handle) gNGHook=(NGHookFunction)dlsym(handle,"MSHookMessageEx");
+        }
+    }
+    Class dock=NSClassFromString(@"SBDockView");
+    NGInstallMethod(dock,@selector(layoutSubviews),(IMP)NGDockLayout,(IMP *)&gDockLayout);
+    NGInstallMethod(dock,@selector(didMoveToWindow),(IMP)NGDockWindow,(IMP *)&gDockWindow);
+    Class floating=NSClassFromString(@"SBFloatingDockPlatterView");
+    NGInstallMethod(floating,@selector(layoutSubviews),(IMP)NGFloatingLayout,(IMP *)&gFloatingLayout);
+    NGInstallMethod(floating,@selector(didMoveToWindow),(IMP)NGFloatingWindow,(IMP *)&gFloatingWindow);
+    NSLog(@"[GlassDynamicDock] hook status SB=%d substrate=%d dock=%d/%d floating=%d/%d prefix=%@",NGIsSpringBoard(),gNGHook!=NULL,gDockLayout!=NULL,gDockWindow!=NULL,gFloatingLayout!=NULL,gFloatingWindow!=NULL,NGInstallPrefix() ? @"resolved" : @"unresolved");
+}
+#ifdef NG_TESTING
+static void NGTestHook(Class cls,SEL sel,IMP replacement,IMP *original) {
+    Method method=class_getInstanceMethod(cls,sel);
+    *original=class_replaceMethod(cls,sel,replacement,method_getTypeEncoding(method));
+}
+void NGTestInstallDockHooks(void) { gNGHook=NGTestHook; NGInstallDockHooks(); }
+#endif
+static void NGChanged(CFNotificationCenterRef center,void *observer,CFStringRef name,const void *object,CFDictionaryRef info) {
     dispatch_async(dispatch_get_main_queue(), ^{ NGPreferencesReload(); NGRefreshAll(); });
 }
-
+#ifndef NG_TESTING
+static void NGFindExistingDocks(UIView *view,NSUInteger *budget) {
+    if (!view || !*budget) return; (*budget)--;
+    if ([view isKindOfClass:NSClassFromString(@"SBDockView")] || [view isKindOfClass:NSClassFromString(@"SBFloatingDockPlatterView")]) NGRefreshDock(view);
+    for (UIView *child in view.subviews) NGFindExistingDocks(child,budget);
+}
+#endif
 #ifndef NG_TESTING
 __attribute__((constructor)) static void NGInitialize(void) {
+    if (!NGIsSpringBoard()) return;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NGPreferencesReload();
-        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,NGChanged,
-            CFSTR("com.ning.glassswitchdock/changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
-        gNGHook = (NGHookFunction)dlsym(RTLD_DEFAULT,"MSHookMessageEx");
-        if (!gNGHook) {
-            for (NSString *path in @[@"/usr/lib/libsubstrate.dylib",@"/var/jb/usr/lib/libsubstrate.dylib"]) {
-                void *handle=dlopen(path.UTF8String,RTLD_NOW|RTLD_LOCAL);
-                if (handle) gNGHook=(NGHookFunction)dlsym(handle,"MSHookMessageEx");
-                if (gNGHook) break;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NGPreferencesReload();
+            CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,NGChanged,
+                CFSTR("com.ning.glassswitchdock/changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
+            // Retry missing classes/runtime only; individual original IMP guards prevent duplicate hooks.
+            for (NSUInteger attempt=0;attempt<4;attempt++) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(attempt*2*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
+                    NGInstallDockHooks(); NSUInteger budget=2000;
+                    for (UIWindow *window in UIApplication.sharedApplication.windows) NGFindExistingDocks(window,&budget);
+                });
             }
-        }
-        Class sw = UISwitch.class;
-        NGInstallMethod(sw,@selector(layoutSubviews),(IMP)NGSwitchLayout,(IMP *)&gSWLayout);
-        NGInstallMethod(sw,@selector(didMoveToWindow),(IMP)NGSwitchWindow,(IMP *)&gSWWindow);
-        NGInstallMethod(sw,@selector(didMoveToSuperview),(IMP)NGSwitchParent,(IMP *)&gSWParent);
-        NGInstallMethod(sw,@selector(setOn:),(IMP)NGSwitchOn,(IMP *)&gSWOn);
-        NGInstallMethod(sw,@selector(setOn:animated:),(IMP)NGSwitchOnAnimated,(IMP *)&gSWOnAnimated);
-        NGInstallMethod(sw,@selector(setEnabled:),(IMP)NGHookSwitchEnabled,(IMP *)&gSWEnabled);
-        NGInstallMethod(sw,@selector(setHidden:),(IMP)NGSwitchHidden,(IMP *)&gSWHidden);
-        NGInstallMethod(sw,@selector(setAlpha:),(IMP)NGSwitchAlpha,(IMP *)&gSWAlpha);
-        NGInstallMethod(sw,@selector(setUserInteractionEnabled:),(IMP)NGSwitchInteraction,(IMP *)&gSWInteraction);
-        if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) {
-            Class dock=NSClassFromString(@"SBDockView");
-            NGInstallMethod(dock,@selector(layoutSubviews),(IMP)NGDockLayout,(IMP *)&gDockLayout);
-            NGInstallMethod(dock,@selector(didMoveToWindow),(IMP)NGDockWindow,(IMP *)&gDockWindow);
-            Class floating=NSClassFromString(@"SBFloatingDockPlatterView");
-            NGInstallMethod(floating,@selector(layoutSubviews),(IMP)NGFloatingLayout,(IMP *)&gFloatingLayout);
-            NGInstallMethod(floating,@selector(didMoveToWindow),(IMP)NGFloatingWindow,(IMP *)&gFloatingWindow);
-        }
+        });
     });
 }
 #endif

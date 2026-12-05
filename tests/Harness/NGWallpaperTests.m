@@ -2,19 +2,12 @@
 #import "NGWallpaperBackdrop.h"
 
 @interface NGSwapWallpaperView : NGPatternView
-@property(nonatomic,weak) NGWallpaperBackdrop *victim;
-@property(nonatomic) BOOL invalidateOnDraw;
 @property(nonatomic) BOOL black;
 @end
 @implementation NGSwapWallpaperView
 - (void)drawRect:(CGRect)rect {
     if (self.black) { [UIColor.blackColor setFill]; UIRectFill(self.bounds); }
     else [super drawRect:rect];
-}
-- (BOOL)drawViewHierarchyInRect:(CGRect)rect afterScreenUpdates:(BOOL)updates {
-    BOOL result=[super drawViewHierarchyInRect:rect afterScreenUpdates:updates];
-    if (self.invalidateOnDraw) [self.victim invalidateSource];
-    return result;
 }
 @end
 static void NGWallpaperAfter(NSTimeInterval seconds, dispatch_block_t block) {
@@ -23,7 +16,7 @@ static void NGWallpaperAfter(NSTimeInterval seconds, dispatch_block_t block) {
 static void NGRunWallpaperCase(NGRecorder *r, UIView *root, NSInteger style, dispatch_block_t completion) {
     if (style>=2) { completion(); return; }
     NSString *prefix=[NSString stringWithFormat:@"wallpaper.%ld.",(long)style];
-    NGWritePreferences(NO,YES,style);
+    NGWritePreferences(YES,style);
     NGSwapWallpaperView *old=[[NGSwapWallpaperView alloc] initWithFrame:root.bounds];
     old.opaque=YES; [root insertSubview:old atIndex:0]; [old setNeedsDisplay];
     SBDockView *dock=[[SBDockView alloc] initWithFrame:CGRectMake(15,366,root.bounds.size.width-30,84)];
@@ -49,11 +42,13 @@ static void NGRunWallpaperCase(NGRecorder *r, UIView *root, NSInteger style, dis
                 if (stale) stale();
                 [r check:!capture.hasFrame && ![NGDockDiagnostics(dock)[@"ready"] boolValue] && fabs(dock.backgroundView.alpha-nativeAlpha)<0.001
                     name:[prefix stringByAppendingString:@"invalidated_old_completion_cannot_reveal"] evidence:NGDockDiagnostics(dock)];
-                replacement.hidden=NO; replacement.victim=capture; replacement.invalidateOnDraw=YES;
+                replacement.hidden=NO;
+                __weak NGWallpaperBackdrop *weakCapture=capture;
+                capture.captureWillPublish=^{ [weakCapture invalidateSource]; };
                 [capture invalidateSource];
                 BOOL accepted=[capture updateForDock:dock background:dock.backgroundView force:YES];
                 [r check:!accepted && !capture.hasFrame name:[prefix stringByAppendingString:@"reentrant_late_capture_rejected"] evidence:capture.diagnostics ?: @{}];
-                replacement.invalidateOnDraw=NO; replacement.black=YES; [replacement setNeedsDisplay]; NGRefreshFixtureDock(dock);
+                capture.captureWillPublish=nil; replacement.black=YES; [replacement setNeedsDisplay]; NGRefreshFixtureDock(dock);
                 NGWallpaperAfter(1.3, ^{
                     [r check:capture.hasFrame && [capture.diagnostics[@"valid"] boolValue] && [capture.diagnostics[@"litSamples"] unsignedIntegerValue]==0
                         name:[prefix stringByAppendingString:@"black_wallpaper_replaces_old_pixels"] evidence:capture.diagnostics ?: @{}];

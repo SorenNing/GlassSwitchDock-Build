@@ -1,6 +1,5 @@
 #import <notify.h>
 
-static BOOL gNGDockAppPaused;
 static BOOL gNGDockLocked;
 static void NGDockResetAll(void);
 static void NGDockObserveLifecycle(void) {
@@ -8,9 +7,6 @@ static void NGDockObserveLifecycle(void) {
     for (NSNotificationName name in @[UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification,
             UIApplicationDidBecomeActiveNotification, UISceneWillDeactivateNotification, UISceneDidActivateNotification]) {
         [center addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-            if ([note.name isEqualToString:UIApplicationWillResignActiveNotification] ||
-                [note.name isEqualToString:UIApplicationDidEnterBackgroundNotification]) gNGDockAppPaused=YES;
-            else if ([note.name isEqualToString:UIApplicationDidBecomeActiveNotification]) gNGDockAppPaused=NO;
             NGDockResetAll();
         }];
     }

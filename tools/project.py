@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'packaging/config.json').read_text())
-KEYS = {'enabledSwitch', 'enabledDock', 'dockStyle'}
+KEYS = {'enabledDock', 'dockStyle'}
 PREF_NAME = re.compile(r'PrefsController|PreferencesController|RootListController', re.I)
 LEGACY = re.compile(r'DNToggleView|daynight|\bsun\b|\bmoon\b', re.I)
 
@@ -25,7 +25,7 @@ def discover():
     theseus = ROOT / 'Vendor/Theseus'
     glassify = ROOT / 'Vendor/Glassify'
     swift = sorted(theseus.rglob('*.swift'))
-    swift = [p for p in swift if 'Sources' in p.parts and 'Tests' not in p.parts]
+    swift = [p for p in swift if 'Sources' in p.parts and 'Tests' not in p.parts and p.name not in ('TheseusSwitch.swift', 'TheseusSlider.swift')]
     gsrc = glassify / 'Sources/Glassify'
     explicit = ROOT / 'packaging/sources.json'
     opts = json.loads(explicit.read_text()) if explicit.exists() else {}
@@ -95,8 +95,8 @@ def specifiers(path):
     doc = plistlib.loads(Path(path).read_bytes())
     values = doc if isinstance(doc, list) else doc.get('items', doc.get('PreferenceSpecifiers', []))
     specs = [v for v in values if isinstance(v, dict) and v.get('key')]
-    if len(specs) != 3 or {v['key'] for v in specs} != KEYS:
-        raise ValueError('Root.plist must have exactly three persisted keys: ' + ', '.join(sorted(KEYS)))
+    if len(specs) != 2 or {v['key'] for v in specs} != KEYS:
+        raise ValueError('Root.plist must have exactly two persisted keys: ' + ', '.join(sorted(KEYS)))
     for v in specs:
         key = v['key']
         if v.get('defaults') != CONFIG['package']:
@@ -112,8 +112,8 @@ def specifiers(path):
 def check():
     sources = discover()
     counts = {k: len(v) for k, v in sources.items() if isinstance(v, list)}
-    if counts['vendor_swift'] != 33 or counts['swift'] != 35:
-        raise ValueError('Expected 33 original + 2 bridge Swift sources: ' + str(counts))
+    if counts['vendor_swift'] != 31 or counts['swift'] != 33:
+        raise ValueError('Expected 31 original Dock dependencies + 2 bridge Swift sources: ' + str(counts))
     if counts['cpp'] != 4 or counts['platform'] == 0 or counts['core'] == 0 or counts['prefs'] == 0:
         raise ValueError('Missing actual Glassify/runtime/preferences sources: ' + str(counts))
     if counts['theseus_metal'] != 1 or counts['glassify_metal'] == 0:

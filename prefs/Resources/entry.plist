@@ -10,12 +10,12 @@
 		<string>PSLinkCell</string>
 		<key>detail</key>
 		<string>NGRootListController</string>
+		<key>icon</key>
+		<string>icon.png</string>
 		<key>isController</key>
 		<true/>
 		<key>label</key>
-		<string>GlassSwitchDock</string>
-		<key>icon</key>
-		<string>icon.png</string>
+		<string>GlassDynamicDock</string>
 	</dict>
 </dict>
 </plist>

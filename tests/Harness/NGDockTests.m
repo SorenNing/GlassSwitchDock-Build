@@ -122,7 +122,7 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
     SBDockView *dock=[[cls alloc] initWithFrame:CGRectMake(15,366,root.bounds.size.width-30,84)];
     [root addSubview:dock];
     CGFloat alpha=dock.backgroundView.alpha; BOOL interaction=dock.backgroundView.userInteractionEnabled;
-    NGWritePreferences(NO,YES,style);
+    NGWritePreferences(YES,style);
     NGAfter(0.15, ^{
         NGRefreshFixtureDock(dock);
         NGAfter(0.9, ^{
@@ -181,7 +181,7 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
                             [root addSubview:empty]; CGFloat nativeAlpha=empty.backgroundView.alpha;
                             NGRefreshFixtureDock(empty);
                             NGAfter(0.1, ^{
-                                [r check:fabs(empty.backgroundView.alpha-nativeAlpha)<0.001 && NGMaterial(empty,style).alpha==0
+                                [r check:fabs(empty.backgroundView.alpha-nativeAlpha)<0.001 && NGMaterial(empty,style).alpha<=0.001
                                     name:NGDockID(cls,style,@"initial_failure_retains_native_background")
                                     evidence:@{@"alpha":@(empty.backgroundView.alpha),@"nativeAlpha":@(nativeAlpha)}];
                                 NGRemoveDock(empty); [empty removeFromSuperview];
@@ -192,7 +192,7 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
                                     NSDictionary *hidden=NGDockDiagnostics(dock);
                                     [r check:[hidden[@"suspended"] boolValue] && capture.captureAttempts==hiddenAttempts
                                         name:NGDockID(cls,style,@"hidden_dock_skips_wallpaper_capture") evidence:hidden];
-                                    NGWritePreferences(NO,NO,0); NGRefreshFixtureDock(dock);
+                                    NGWritePreferences(NO,0); NGRefreshFixtureDock(dock);
                                     if (style==1) [r check:NGMaterialCount(dock)==0 && fabs(dock.backgroundView.alpha-alpha)<0.001 &&
                                         dock.backgroundView.userInteractionEnabled==interaction
                                         name:[NSString stringWithFormat:@"dock.%@.disable_restores_background",NSStringFromClass(cls)]

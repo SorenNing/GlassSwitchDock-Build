@@ -21,6 +21,9 @@
     if (![NSJSONSerialization isValidJSONObject:@[payload]]) payload = [payload description];
     [_checks addObject:@{@"id": name, @"passed": @(success), @"evidence": payload}];
     NSLog(@"[NGRegression] %@ %@ %@", success ? @"PASS" : @"FAIL", name, payload);
+    NSDictionary *progress=@{@"status":@"running",@"failures":@(_failures),@"checks":_checks};
+    NSData *json=[NSJSONSerialization dataWithJSONObject:progress options:NSJSONWritingPrettyPrinted error:nil];
+    [json writeToFile:[_output stringByAppendingPathComponent:@"progress.json"] atomically:YES];
 }
 - (void)capture:(UIView *)view name:(NSString *)name {
     [view layoutIfNeeded]; [CATransaction flush];
@@ -52,11 +55,6 @@
     [json writeToFile:[_output stringByAppendingPathComponent:@"report.json"] atomically:YES];
     NSLog(@"[NGRegression] COMPLETE failures=%lu report=%@/report.json", (unsigned long)_failures, _output);
 }
-@end
-
-@implementation NGEventSpy
-- (instancetype)init { if ((self = [super init])) _values = [NSMutableArray array]; return self; }
-- (void)changed:(UISwitch *)sender { _count++; [_values addObject:@(sender.on)]; }
 @end
 
 @implementation NGPatternView
@@ -94,41 +92,14 @@ NSArray<UIView *> *NGDescendants(UIView *root) {
     for (UIView *child in root.subviews) { [result addObject:child]; [result addObjectsFromArray:NGDescendants(child)]; }
     return result;
 }
-static BOOL NGTheseusClass(UIView *view, NSString *name) {
-    NSString *actual = NSStringFromClass(view.class);
-    return [actual isEqualToString:name] || [actual hasSuffix:[@"." stringByAppendingString:name]];
-}
-NSArray<UIView *> *NGOriginalSwitches(UIView *root) {
-    NSMutableArray *result = [NSMutableArray array];
-    for (UIView *view in NGDescendants(root))
-        if (NGTheseusClass(view, @"TheseusSwitch")) [result addObject:view];
-    return result;
-}
-UIView *NGSwitchComponent(UISwitch *source, UIView *scope, NSInteger style) {
-    NSArray *candidates = NGOriginalSwitches(scope);
-    UIView *best = nil; CGFloat distance = CGFLOAT_MAX;
-    for (UIView *view in candidates) {
-        if ((style == 0) != NGTheseusClass(view, @"TheseusSwitch")) continue;
-        CGPoint a = [source convertPoint:CGPointMake(CGRectGetMidX(source.bounds), CGRectGetMidY(source.bounds)) toView:scope];
-        CGPoint b = [view convertPoint:CGPointMake(CGRectGetMidX(view.bounds), CGRectGetMidY(view.bounds)) toView:scope];
-        CGFloat d = hypot(a.x-b.x, a.y-b.y);
-        if (d < distance) { distance = d; best = view; }
-    }
-    return distance < 30 ? best : nil;
-}
 void NGPump(NSTimeInterval seconds) {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
     do { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]]; }
     while (until.timeIntervalSinceNow > 0);
 }
-BOOL NGReadOn(id control) {
-    SEL getter = [control respondsToSelector:@selector(isOn)] ? @selector(isOn) : NSSelectorFromString(@"on");
-    return control && [control respondsToSelector:getter] ? ((BOOL (*)(id, SEL))objc_msgSend)(control, getter) : NO;
-}
-void NGWritePreferences(BOOL enabledSwitch, BOOL enabledDock, NSInteger dockStyle) {
+void NGWritePreferences(BOOL enabledDock, NSInteger dockStyle) {
     NSString *domain = NSProcessInfo.processInfo.environment[@"NG_TEST_PREFS_DOMAIN"] ?: @"com.ning.glassswitchdock";
-    NSDictionary *values = @{@"enabledSwitch": @(enabledSwitch),
-                             @"enabledDock": @(enabledDock), @"dockStyle": @(dockStyle)};
+    NSDictionary *values = @{@"enabledDock": @(enabledDock), @"dockStyle": @(dockStyle)};
     (void)domain;
     for (NSString *key in values) {
         if (!NGStorePreference(key, values[key]))

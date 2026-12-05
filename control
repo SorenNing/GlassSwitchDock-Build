@@ -1,8 +1,8 @@
 Package: com.ning.glassswitchdock
-Name: GlassSwitchDock
-Version: 0.1.17
+Name: GlassDynamicDock
+Version: 0.1.18
 Architecture: iphoneos-arm64e
-Description: Original Theseus switch with a clear desktop Dock glass background.
+Description: SpringBoard-only dynamic Dock refraction using original Theseus and Glassify.
 Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader
 Conflicts: com.ning.switch, com.ning.daynightswitch
 Replaces: com.ning.switch, com.ning.daynightswitch

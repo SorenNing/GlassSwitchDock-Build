@@ -279,7 +279,7 @@ class Build:
         control.update({'Package': CONFIG['package'], 'Name': CONFIG['name'], 'Version': CONFIG['version'],
                         'Architecture': variant['architecture'], 'Author': CONFIG['author'],
                         'Maintainer': CONFIG.get('maintainer', 'Ning'), 'Section': 'Tweaks', 'Depends': variant['depends'],
-                        'Description': 'Original Theseus switch and clear Dock glass in one tweak.',
+                        'Description': 'SpringBoard-only dynamic Dock refraction using original Theseus and Glassify.',
                         'Homepage': CONFIG['repository'], 'Icon': 'file:///'+(variant['prefix']+'/' if variant['prefix'] else '')+
                         'usr/share/icons/'+CONFIG['package']+'.png'})
         (stage/'DEBIAN/control').write_text(''.join(k+': '+v+'\n' for k, v in control.items()))
