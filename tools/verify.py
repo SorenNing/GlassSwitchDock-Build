@@ -5,7 +5,6 @@ import gzip
 import hashlib
 import io
 import json
-import os
 from pathlib import Path, PurePosixPath
 import platform
 import plistlib
@@ -124,7 +123,8 @@ def macho(data, expected_arch):
             name = cstring(data, stro+idx, stro+ss)
             ordinal = desc >> 8
             require(1 <= ordinal <= len(deps), 'Unbound/dynamic-lookup import: ' + name)
-            require(name != '_MSHookMessageEx', 'MSHookMessageEx must use dlsym, not unresolved import')
+            require(name not in ('_MSHookMessageEx', '_MSHookFunction'),
+                    f'{name} must use dlsym, not unresolved import')
             imports.append({'symbol': name, 'dependency': deps[ordinal-1]})
     return {'cpu': hex(cpu), 'subtype': f'0x{sub:08x}', 'filetype': ftype, 'install_name': identity,
             'dependencies': deps, 'rpaths': rpaths, 'signature': signature, 'imports': imports,
@@ -163,23 +163,25 @@ def verify(path, arch, native=True):
         require(hashlib.md5(data).hexdigest() == md5sums[name], 'Payload checksum mismatch: '+name)
     main = base+'Library/MobileSubstrate/DynamicLibraries/GlassSwitchDock.dylib'
     filt = base+'Library/MobileSubstrate/DynamicLibraries/GlassSwitchDock.plist'
+    bb_dylib = base+'Library/MobileSubstrate/DynamicLibraries/GlassSwitchDockBackboard.dylib'
+    bb_filt = base+'Library/MobileSubstrate/DynamicLibraries/GlassSwitchDockBackboard.plist'
     prefs = base+'Library/PreferenceBundles/GlassSwitchDockPrefs.bundle'
     entry = base+'Library/PreferenceLoader/Preferences/GlassSwitchDock.plist'
     resources = base+'Library/Application Support/GlassSwitchDock/GlassSwitchDockResources.bundle'
     resource_files = {resources+'/default.metallib', resources+'/Info.plist'}
-    required = {main, filt, prefs+'/GlassSwitchDockPrefs', prefs+'/Root.plist', prefs+'/Info.plist',
+    required = {main, filt, bb_dylib, bb_filt, prefs+'/GlassSwitchDockPrefs', prefs+'/Root.plist', prefs+'/Info.plist',
                 prefs+'/_CodeSignature/CodeResources', entry,
                 base+'usr/share/icons/com.ning.glassswitchdock.png', *resource_files,
                 *(prefs+'/'+x for x in ('icon.png', 'icon@2x.png', 'icon@3x.png'))}
     require(required <= set(files), 'Missing payload files: '+str(sorted(required-set(files))))
-    allowed = {main, filt, entry, base+'usr/share/icons/com.ning.glassswitchdock.png', *resource_files}
+    allowed = {main, filt, bb_dylib, bb_filt, entry, base+'usr/share/icons/com.ning.glassswitchdock.png', *resource_files}
     for name in files:
         require(name in allowed or name.startswith(prefs+'/') or name.startswith(base+'usr/share/doc/'+CONFIG['package']+'/'),
                 'Unexpected installed payload file: '+name)
     entries = [name for name in files if '/PreferenceLoader/Preferences/' in name]
     require(entries == [entry], 'Exactly one settings entry required')
-    dylibs = [name for name in files if name.endswith('.dylib')]
-    require(dylibs == [main], 'Exactly one main dylib required')
+    dylibs = sorted(name for name in files if name.endswith('.dylib'))
+    require(dylibs == sorted([main, bb_dylib]), 'Expected SpringBoard and backboardd dylibs: '+str(dylibs))
     require(len([name for name in files if name.endswith('.metallib')]) == 1, 'Exactly one original Theseus Metal library required')
     for name in resource_files:
         if name.endswith('.metallib'):
@@ -189,7 +191,8 @@ def verify(path, arch, native=True):
     require(plistlib.loads(files[prefs+'/Info.plist']).get('CFBundleExecutable') == 'GlassSwitchDockPrefs', 'Wrong prefs executable')
     ent = plistlib.loads(files[entry]); ent = ent.get('entry', ent)
     require(ent.get('bundle') == 'GlassSwitchDockPrefs', 'Wrong PreferenceLoader bundle')
-    require(plistlib.loads(files[filt]).get('Filter', {}).get('Bundles'), 'Empty filter')
+    require(plistlib.loads(files[filt]).get('Filter', {}).get('Bundles') == ['com.apple.springboard'], 'SpringBoard filter mismatch')
+    require(plistlib.loads(files[bb_filt]).get('Filter', {}).get('Bundles') == ['com.apple.backboardd'], 'Backboard filter mismatch')
     details = []
     with tempfile.TemporaryDirectory(prefix='glassswitchdock-final-') as tmp:
         root = Path(tmp)
@@ -200,19 +203,29 @@ def verify(path, arch, native=True):
             dest.chmod(mode)
         specifiers(root / (prefs+'/Root.plist'))
         machos = [name for name, data in files.items() if data[:4] in MACH_MAGICS]
-        require(set(machos) == {main, prefs+'/GlassSwitchDockPrefs'}, 'Unexpected/missing packaged Mach-O')
-        for name in machos:
+        require(set(machos) == {main, bb_dylib, prefs+'/GlassSwitchDockPrefs'}, 'Unexpected/missing packaged Mach-O: '+str(machos))
+        for name in sorted(machos):
             item = macho(files[name], arch)
-            require(item['filetype'] == (6 if name == main else 8), 'Wrong Mach-O file type '+name)
+            is_dylib = name in (main, bb_dylib)
+            require(item['filetype'] == (6 if is_dylib else 8), 'Wrong Mach-O file type '+name)
             require(ROOT_HIDE in item['dependencies'] if arch == 'arm64e' else ROOT_HIDE not in item['dependencies'],
                     'RootHide runtime dependency mismatch '+name)
             if name == main:
-                require(b'NGTheseusSwitch' not in files[name] and b'NGSwitch' not in files[name], 'Removed switch implementation remains in product')
-                require(b'NGWallpaperBackdrop\x00' in files[name], 'Wallpaper capture integration missing')
+                require(b'NGTheseusSwitch' not in files[name] and b'NGSwitch' not in files[name], 'Removed switch remains')
+                require(b'NGWallpaperBackdrop' not in files[name] and b'drawViewHierarchyInRect:' not in files[name],
+                        'Legacy wallpaper screenshot capture must not exist in SpringBoard dylib')
+                require(b'com.ning.glassswitchdock.theseus.dock.light' in files[name], 'Missing custom CAFilter atom name in SpringBoard dylib')
                 require(item['install_name'] == '@rpath/GlassSwitchDock.dylib', 'Wrong main install name')
-                require(any('libswiftCore.dylib' in p for p in item['dependencies']), 'Main must link actual Swift runtime')
                 for framework in CONFIG['frameworks']:
                     require(any('/'+framework+'.framework/' in p for p in item['dependencies']), 'Missing linked framework '+framework)
+            elif name == bb_dylib:
+                require(b'MTLB' in files[name], 'Backboard dylib missing embedded compiled Theseus metallib')
+                require(b'com.ning.glassswitchdock.theseus.dock.light' in files[name], 'Missing Dock filter atom in backboard dylib')
+                require(b'gsd-backboardd-guard.bin' in files[name], 'Missing backboard crash guard path')
+                require(b'com.ning.clock' not in files[name], 'Clock namespace leaked into GlassSwitchDockBackboard')
+                require(item['install_name'] == '@rpath/GlassSwitchDockBackboard.dylib', 'Wrong backboard install name')
+                for framework in CONFIG['backboard_frameworks']:
+                    require(any('/'+framework+'.framework/' in p for p in item['dependencies']), 'Missing backboard framework '+framework)
             else:
                 require(PREFERENCES in item['dependencies'], 'Preferences must be explicitly bound')
                 ps = [x for x in item['imports'] if x['symbol'] == '_OBJC_CLASS_$_PSListController']

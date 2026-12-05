@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Portable contracts for backboardd Theseus Clear renderer, crash guard, and IPC."""
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class BackboardContracts(unittest.TestCase):
+    def test_backboard_renderer_embeds_compiled_theseus_metallib(self):
+        src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        hdr = (ROOT / 'backboard/NGTheseusClearRenderer.h').read_text()
+        self.assertIn('NGTheseusMetallib.inc', src)
+        self.assertIn('gaussianBlurHorizontal', src)
+        self.assertIn('gaussianBlurVertical', src)
+        self.assertIn('glassRenderFragment', src)
+        self.assertIn('static_assert(sizeof(NGTheseusGlassParams) == 1152', hdr)
+        self.assertIn('static_assert(offsetof(NGTheseusGlassParams, tint) == 96', hdr)
+
+    def test_backboard_register_has_crash_guard_and_unique_atoms(self):
+        reg = (ROOT / 'backboard/NGBackboardRegister.mm').read_text()
+        ipc = (ROOT / 'src/NGDockIPC.h').read_text()
+        self.assertIn('CheckCrashLoopGuard', reg)
+        self.assertIn('gsd-backboardd-guard.bin', ipc)
+        self.assertIn('gsd-gaussian-identity-state.bin', ipc)
+        self.assertIn('com.ning.glassswitchdock.theseus.dock.light', ipc)
+        self.assertIn('com.ning.glassswitchdock.theseus.floating.dark', ipc)
+        self.assertIn('dlsym', reg)
+        self.assertIn('MSHookFunction', reg)
+        self.assertIn('gPreviousRender13', reg)
+
+    def test_backboard_render_validates_surfaces_and_stops_encoders(self):
+        rnd = (ROOT / 'backboard/NGBackboardRender.mm').read_text()
+        self.assertIn('DimensionMatches', rnd)
+        self.assertIn('stopEncoders', rnd)
+        self.assertIn('NGTheseusRenderToDestination', rnd)
+        self.assertIn('MTLTextureUsageRenderTarget', rnd)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -12,8 +12,11 @@ FOUNDATION_EXPORT void NGRefreshDock(UIView *dock);
 FOUNDATION_EXPORT void NGRefreshDocks(void);
 FOUNDATION_EXPORT void NGRemoveDock(UIView *dock);
 FOUNDATION_EXPORT void NGRefreshAll(void);
+FOUNDATION_EXPORT void NGDockHandleBackboardStateChange(void);
+FOUNDATION_EXPORT uint64_t NGBackboardReadyState(void);
 #ifdef NG_TESTING
 FOUNDATION_EXPORT NSDictionary *NGDockDiagnostics(UIView *dock);
+FOUNDATION_EXPORT void NGSetTestBackboardReadyState(uint64_t state);
 #endif
 
 @protocol NGGlassComponent <NSObject>

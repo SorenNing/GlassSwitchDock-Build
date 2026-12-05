@@ -45,9 +45,8 @@
             settings[@"refractionQualityOverride"]==NSNull.null && [settings[@"respectsReduceMotion"] boolValue] &&
             [settings[@"respectsReduceTransparency"] boolValue] name:@"theseus.original_global_defaults" evidence:settings];
         NGRunResourceTests(r);
-        // Return to the main queue between phases so Metal completion blocks execute.
         dispatch_async(dispatch_get_main_queue(), ^{
-            NGRunDockTests(r,root, ^{ NGRunWallpaperEdgeTests(r,root,finish); });
+            NGRunDockTests(r, root, finish);
         });
     } @catch (NSException *error) {
         [r check:NO name:@"uncaught_exception" evidence:@{@"name":error.name,@"reason":error.reason ?: @"unknown"}];

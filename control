@@ -1,8 +1,8 @@
 Package: com.ning.glassswitchdock
 Name: GlassSwitchDock
-Version: 0.1.21
+Version: 0.1.22
 Architecture: iphoneos-arm64e
-Description: Theseus Clear glass background for the iOS Dock.
+Description: Zero-sampling real-time Theseus Clear glass background for the iOS Dock via backboardd Metal filter.
 Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader
 Section: Tweaks
 Icon: file:///usr/share/icons/com.ning.glassswitchdock.png

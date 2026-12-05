@@ -1,0 +1,403 @@
+#import "NGHarness.h"
+#import "NGDockIPC.h"
+#import "NGTheseusClearRenderer.h"
+#import <Metal/Metal.h>
+#include <math.h>
+#include <stdint.h>
+#include <vector>
+
+static uint64_t NGHashBytes(const uint8_t *bytes, size_t count) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < count; ++i) h = (h ^ bytes[i]) * 1099511628211ULL;
+    return h;
+}
+
+static BOOL NGWriteBGRAPNG(const uint8_t *bgra, NSUInteger width, NSUInteger height, NSString *path) {
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGBitmapInfo info = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
+    CGContextRef ctx = CGBitmapContextCreate((void *)bgra, width, height, 8, width * 4, cs, info);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!img) return NO;
+    NSData *png = UIImagePNGRepresentation([UIImage imageWithCGImage:img]);
+    CGImageRelease(img);
+    return png.length > 0 && [png writeToFile:path atomically:YES];
+}
+
+static id<MTLTexture> NGMakeBackdropTexture(id<MTLDevice> device, NSUInteger width, NSUInteger height, BOOL blueWallpaper) {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                    width:width
+                                                                                   height:height
+                                                                                mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
+    if (!tex) return nil;
+    std::vector<uint8_t> pixels(width * height * 4, 255);
+    for (NSUInteger y = 0; y < height; ++y) {
+        for (NSUInteger x = 0; x < width; ++x) {
+            size_t idx = (y * width + x) * 4;
+            if (blueWallpaper) {
+                uint8_t b = (uint8_t)(210 + (x * 40 / MAX(width, (NSUInteger)1)));
+                uint8_t g = (uint8_t)(130 + (y * 50 / MAX(height, (NSUInteger)1)));
+                uint8_t r = (uint8_t)(24 + (((x / 24) + (y / 24)) % 2) * 32);
+                pixels[idx + 0] = b;
+                pixels[idx + 1] = g;
+                pixels[idx + 2] = r;
+                pixels[idx + 3] = 255;
+            } else {
+                // White foreground Files app backdrop with subtle neutral content strip.
+                bool subtleBar = (y > height / 3 && y < height / 2 && x > width / 4 && x < width * 3 / 4);
+                uint8_t v = subtleBar ? 236 : 252;
+                pixels[idx + 0] = v;
+                pixels[idx + 1] = v;
+                pixels[idx + 2] = v;
+                pixels[idx + 3] = 255;
+            }
+        }
+    }
+    [tex replaceRegion:MTLRegionMake2D(0, 0, width, height)
+           mipmapLevel:0
+             withBytes:pixels.data()
+           bytesPerRow:width * 4];
+    return tex;
+}
+
+static id<MTLTexture> NGMakeDestinationTexture(id<MTLDevice> device, NSUInteger width, NSUInteger height) {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                    width:width
+                                                                                   height:height
+                                                                                mipmapped:NO];
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModeShared;
+    return [device newTextureWithDescriptor:desc];
+}
+
+static std::vector<uint8_t> NGReadTextureBGRA(id<MTLTexture> tex) {
+    NSUInteger w = tex.width, h = tex.height;
+    std::vector<uint8_t> out(w * h * 4, 0);
+    [tex getBytes:out.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    return out;
+}
+
+static void NGRunIPCTests(NGRecorder *r) {
+    uint64_t p1 = NGDockPackGeometryState(390.0f, 94.0f, 31.0f, 3.0f, false, false);
+    NGDockGeometryState u1 = NGDockUnpackGeometryState(p1);
+    BOOL ok1 = u1.valid && fabsf(u1.widthPt - 390.0f) < 0.1f && fabsf(u1.heightPt - 94.0f) < 0.1f &&
+               fabsf(u1.cornerRadiusPt - 31.0f) < 0.1f && fabsf(u1.screenScale - 3.0f) < 0.01f &&
+               !u1.isDark && !u1.continuousCapsule;
+    uint64_t p2 = NGDockPackGeometryState(380.0f, 88.0f, 44.0f, 3.0f, true, true);
+    NGDockGeometryState u2 = NGDockUnpackGeometryState(p2);
+    BOOL ok2 = u2.valid && fabsf(u2.widthPt - 380.0f) < 0.1f && fabsf(u2.heightPt - 88.0f) < 0.1f &&
+               fabsf(u2.cornerRadiusPt - 44.0f) < 0.1f && u2.isDark && u2.continuousCapsule;
+    [r check:ok1 && ok2 name:@"ipc.geometry_pack_unpack_roundtrip"
+       evidence:@{@"dockValid": @(ok1), @"floatingValid": @(ok2)}];
+
+    BOOL rejZero = !NGDockUnpackGeometryState(0ULL).valid;
+    BOOL rejMagic = !NGDockUnpackGeometryState(p1 ^ (0xFFULL << 56)).valid;
+    BOOL rejEmpty = (NGDockPackGeometryState(0.0f, 94.0f, 31.0f, 3.0f, false, false) == 0ULL);
+    [r check:rejZero && rejMagic && rejEmpty name:@"ipc.corrupted_state_rejected"
+       evidence:@{@"zero": @(rejZero), @"magic": @(rejMagic), @"empty": @(rejEmpty)}];
+}
+
+static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockClass) {
+    NSString *clsName = NSStringFromClass(dockClass);
+    BOOL isFloating = [clsName containsString:@"Floating"];
+    NSString *prefix = [NSString stringWithFormat:@"dock.%@.theseusClear", clsName];
+
+    NGWritePreferences(YES);
+    NGSetTestBackboardReadyState(NG_DOCK_READY_IDENTITY_HOOKED);
+
+    SBDockView *dock = [[dockClass alloc] initWithFrame:CGRectMake(16, 220, 358, 88)];
+    dock.backgroundView.layer.cornerRadius = isFloating ? 44.0 : 30.0;
+    [root addSubview:dock];
+    NGRefreshFixtureDock(dock);
+    NGPump(0.05);
+
+    NSDictionary *diag = NGDockDiagnostics(dock);
+    NSString *expectedLight = isFloating ? @NG_DOCK_FILTER_FLOATING_LIGHT : @NG_DOCK_FILTER_DOCK_LIGHT;
+    NSString *expectedDark = isFloating ? @NG_DOCK_FILTER_FLOATING_DARK : @NG_DOCK_FILTER_DOCK_DARK;
+    BOOL mounted = [diag[@"bound"] boolValue] && [diag[@"active"] boolValue] &&
+                   ![diag[@"hasWallpaperCapture"] boolValue] &&
+                   [diag[@"filterAttached"] boolValue] &&
+                   [[diag[@"filterType"] description] hasPrefix:expectedLight] &&
+                   [diag[@"nativeAlpha"] doubleValue] == 0.0 &&
+                   [diag[@"glassAlpha"] doubleValue] > 0.99;
+    [r check:mounted name:[prefix stringByAppendingString:@".zero_sampling_cabackdrop_mounted"] evidence:diag];
+
+    UIView *glassView = nil;
+    NSUInteger glassCount = 0;
+    for (UIView *v in NGDescendants(dock)) {
+        if ([v.accessibilityIdentifier isEqualToString:@"NGDockGlass"]) {
+            glassView = v;
+            glassCount++;
+        }
+    }
+    BOOL cleanMaterial = glassView != nil && !glassView.userInteractionEnabled && glassView.subviews.count == 0;
+    [r check:cleanMaterial name:[prefix stringByAppendingString:@".material_has_no_labels_sliders_or_touch_interception"]
+       evidence:@{@"found": @(glassView != nil), @"userInteraction": @(glassView.userInteractionEnabled), @"subviews": @(glassView.subviews.count)}];
+
+    CGPoint iconCenter = [dock convertPoint:CGPointMake(CGRectGetMidX(dock.icon.bounds), CGRectGetMidY(dock.icon.bounds)) fromView:dock.icon];
+    UIView *hit = [dock hitTest:iconCenter withEvent:nil];
+    [r check:(hit == dock.icon || [hit isDescendantOfView:dock.icon])
+        name:[prefix stringByAppendingString:@".dock_icon_hit_test_preserved"]
+    evidence:@{@"hitClass": NSStringFromClass(hit.class) ?: @"nil"}];
+
+    [r capture:dock name:prefix];
+
+    // Trait switch light -> dark -> light
+    dock.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    NGRefreshFixtureDock(dock);
+    NSDictionary *darkDiag = NGDockDiagnostics(dock);
+    BOOL switchedDark = [[darkDiag[@"filterType"] description] hasPrefix:expectedDark];
+    dock.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    NGRefreshFixtureDock(dock);
+    NSDictionary *lightAgain = NGDockDiagnostics(dock);
+    BOOL switchedLight = [[lightAgain[@"filterType"] description] hasPrefix:expectedLight];
+    [r check:switchedDark && switchedLight name:[prefix stringByAppendingString:@".trait_change_switches_dark_filter"]
+       evidence:@{@"darkFilter": darkDiag[@"filterType"] ?: @"", @"lightFilter": lightAgain[@"filterType"] ?: @""}];
+
+    // Refresh idempotency
+    NGRefreshFixtureDock(dock);
+    NGRefreshFixtureDock(dock);
+    NSUInteger afterCount = 0;
+    for (UIView *v in NGDescendants(dock)) if ([v.accessibilityIdentifier isEqualToString:@"NGDockGlass"]) afterCount++;
+    [r check:afterCount == 1 name:[prefix stringByAppendingString:@".refresh_idempotent"]
+       evidence:@{@"glassCount": @(afterCount)}];
+
+    // Safe-mode / backboardd not ready fail-closed fallback
+    NGSetTestBackboardReadyState(NG_DOCK_READY_OFF);
+    NGPump(0.02);
+    BOOL safeRestored = dock.backgroundView.alpha > 0.99 && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
+    NGSetTestBackboardReadyState(NG_DOCK_READY_IDENTITY_HOOKED);
+    NGPump(0.02);
+    BOOL safeRecovered = [NGDockDiagnostics(dock)[@"active"] boolValue] && dock.backgroundView.alpha == 0.0;
+    [r check:safeRestored && safeRecovered name:[prefix stringByAppendingString:@".safemode_restores_native_background"]
+       evidence:@{@"restored": @(safeRestored), @"recovered": @(safeRecovered)}];
+
+    // Disable restores native background
+    NGWritePreferences(NO);
+    NGRefreshFixtureDock(dock);
+    BOOL disabledOK = dock.backgroundView.alpha > 0.99 && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
+    [r check:disabledOK name:[NSString stringWithFormat:@"dock.%@.disable_restores_background", clsName]
+       evidence:@{@"nativeAlpha": @(dock.backgroundView.alpha)}];
+
+    [dock removeFromSuperview];
+    NGWritePreferences(YES);
+}
+
+static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block_t completion) {
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    NSURL *libURL = [NGBundleResources() URLForResource:@"default" withExtension:@"metallib"];
+    NSError *err = nil;
+    id<MTLLibrary> library = libURL ? [device newLibraryWithURL:libURL error:&err] : nil;
+    if (!device || !queue || !library) {
+        [r check:NO name:@"backboard.gpu.library_ready" evidence:@{@"error": err.description ?: @"missing device/library"}];
+        completion();
+        return;
+    }
+
+    const NSUInteger wPx = 716, hPx = 176;
+    const float scale = 2.0f;
+    NGDockGeometryState dockGeo = { wPx / scale, hPx / scale, 30.0f, scale, false, false, true };
+    NGDockGeometryState floatGeo = { wPx / scale, hPx / scale, 44.0f, scale, false, true, true };
+
+    id<MTLTexture> blueSrc = NGMakeBackdropTexture(device, wPx, hPx, YES);
+    id<MTLTexture> whiteSrc = NGMakeBackdropTexture(device, wPx, hPx, NO);
+
+    // Test both SBDockView geometry and SBFloatingDockPlatterView capsule geometry: blue -> white zero residue
+    NSArray<NSString *> *classes = @[@"SBDockView", @"SBFloatingDockPlatterView"];
+    for (NSUInteger idx = 0; idx < 2; ++idx) {
+        NGDockGeometryState geo = (idx == 0) ? dockGeo : floatGeo;
+        id<MTLTexture> blueDst = NGMakeDestinationTexture(device, wPx, hPx);
+        id<MTLTexture> whiteDst = NGMakeDestinationTexture(device, wPx, hPx);
+
+        id<MTLCommandBuffer> cb1 = [queue commandBuffer];
+        BOOL ok1 = NGTheseusRenderToDestination(device, library, cb1, blueSrc, blueDst, &geo, false);
+        [cb1 commit];
+        [cb1 waitUntilCompleted];
+
+        id<MTLCommandBuffer> cb2 = [queue commandBuffer];
+        BOOL ok2 = NGTheseusRenderToDestination(device, library, cb2, whiteSrc, whiteDst, &geo, false);
+        [cb2 commit];
+        [cb2 waitUntilCompleted];
+
+        auto bluePx = NGReadTextureBGRA(blueDst);
+        auto whitePx = NGReadTextureBGRA(whiteDst);
+        uint64_t hBlue = NGHashBytes(bluePx.data(), bluePx.size());
+        uint64_t hWhite = NGHashBytes(whitePx.data(), whitePx.size());
+
+        size_t centerIdx = ((hPx / 2) * wPx + (wPx / 2)) * 4;
+        int blueB = bluePx[centerIdx + 0], blueR = bluePx[centerIdx + 2], blueA = bluePx[centerIdx + 3];
+        int whiteB = whitePx[centerIdx + 0], whiteG = whitePx[centerIdx + 1], whiteR = whitePx[centerIdx + 2], whiteA = whitePx[centerIdx + 3];
+        int cornerA = whitePx[3];
+
+        NSString *fBlue = [NSString stringWithFormat:@"backboard-%@-blue.png", classes[idx]];
+        NSString *fWhite = [NSString stringWithFormat:@"backboard-%@-white.png", classes[idx]];
+        BOOL wroteBlue = NGWriteBGRAPNG(bluePx.data(), wPx, hPx, [r.output stringByAppendingPathComponent:fBlue]);
+        BOOL wroteWhite = NGWriteBGRAPNG(whitePx.data(), wPx, hPx, [r.output stringByAppendingPathComponent:fWhite]);
+
+        BOOL changedAndNoBlueResidue = ok1 && ok2 &&
+            cb1.status == MTLCommandBufferStatusCompleted &&
+            cb2.status == MTLCommandBufferStatusCompleted &&
+            hBlue != hWhite &&
+            blueA >= 240 && (blueB > blueR + 50) &&
+            whiteA >= 240 && whiteR >= 215 && whiteG >= 215 && whiteB >= 215 &&
+            abs(whiteB - whiteR) <= 8 &&
+            cornerA == 0 && wroteBlue && wroteWhite;
+
+        [r check:changedAndNoBlueResidue
+            name:[NSString stringWithFormat:@"dock.%@.theseusClear.backdrop_change_changes_real_gpu_pixels", classes[idx]]
+        evidence:@{
+            @"before": @{@"checksum": [NSString stringWithFormat:@"%llu", (unsigned long long)hBlue],
+                         @"centerBGR": @[@(blueB), @(bluePx[centerIdx + 1]), @(blueR), @(blueA)]},
+            @"after":  @{@"checksum": [NSString stringWithFormat:@"%llu", (unsigned long long)hWhite],
+                         @"centerBGR": @[@(whiteB), @(whiteG), @(whiteR), @(whiteA)]},
+            @"cornerAlpha": @(cornerA),
+            @"files": @[fBlue, fWhite],
+        }];
+    }
+
+    // Dark mode check
+    id<MTLTexture> darkDst = NGMakeDestinationTexture(device, wPx, hPx);
+    id<MTLCommandBuffer> cbDark = [queue commandBuffer];
+    BOOL okDark = NGTheseusRenderToDestination(device, library, cbDark, whiteSrc, darkDst, &floatGeo, true);
+    [cbDark commit];
+    [cbDark waitUntilCompleted];
+    auto darkPx = NGReadTextureBGRA(darkDst);
+    NSString *fDark = @"backboard-floating-dark.png";
+    BOOL wroteDark = NGWriteBGRAPNG(darkPx.data(), wPx, hPx, [r.output stringByAppendingPathComponent:fDark]);
+    size_t cIdx = ((hPx / 2) * wPx + (wPx / 2)) * 4;
+    [r check:okDark && cbDark.status == MTLCommandBufferStatusCompleted && darkPx[cIdx + 3] >= 240 && wroteDark
+        name:@"backboard.gpu.dark_mode_renders"
+    evidence:@{@"file": fDark, @"centerAlpha": @(darkPx[cIdx + 3]), @"checksum": [NSString stringWithFormat:@"%llu", (unsigned long long)NGHashBytes(darkPx.data(), darkPx.size())]}];
+
+    // Padded destination check (QuartzCore alignment: dst = src + 32x16)
+    const NSUInteger padW = wPx + 32, padH = hPx + 16;
+    id<MTLTexture> padDst = NGMakeDestinationTexture(device, padW, padH);
+    id<MTLCommandBuffer> cbPad = [queue commandBuffer];
+    BOOL okPad = NGTheseusRenderToDestination(device, library, cbPad, whiteSrc, padDst, &dockGeo, false);
+    [cbPad commit];
+    [cbPad waitUntilCompleted];
+    auto padPx = NGReadTextureBGRA(padDst);
+    size_t padCenter = ((padH / 2) * padW + (padW / 2)) * 4;
+    size_t padMargin = (2 * padW + 2) * 4;
+    [r check:okPad && cbPad.status == MTLCommandBufferStatusCompleted && padPx[padCenter + 3] >= 240 && padPx[padMargin + 3] == 0
+        name:@"backboard.gpu.padded_destination_centered_viewport"
+    evidence:@{@"centerAlpha": @(padPx[padCenter + 3]), @"marginAlpha": @(padPx[padMargin + 3])}];
+
+    // Pool stress test: 12 consecutive frames
+    BOOL stressOK = YES;
+    id<MTLTexture> stressDst = NGMakeDestinationTexture(device, wPx, hPx);
+    for (int i = 0; i < 12; ++i) {
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        BOOL ok = NGTheseusRenderToDestination(device, library, cb, (i % 2 == 0) ? blueSrc : whiteSrc, stressDst, &floatGeo, (i % 3 == 0));
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (!ok || cb.status != MTLCommandBufferStatusCompleted) stressOK = NO;
+    }
+    [r check:stressOK name:@"backboard.gpu.pool_stress_12_frames" evidence:@{@"frames": @12, @"passed": @(stressOK)}];
+
+    // Parity verification against original unmodified NGClearDockView (TheseusView)
+    Class clearCls = NSClassFromString(@"NGClearDockView");
+    UIView *sourceHost = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 358, 88)];
+    sourceHost.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.88 alpha:1.0];
+    [root addSubview:sourceHost];
+    UIView *origGlass = clearCls ? [[clearCls alloc] initWithFrame:sourceHost.bounds] : nil;
+    if (origGlass) {
+        [sourceHost addSubview:origGlass];
+        [(id<NGGlassComponent>)origGlass configureWithRadius:30.0 source:sourceHost excluded:@[]];
+        [origGlass layoutIfNeeded];
+        [(id<NGGlassComponent>)origGlass setRenderingActive:YES];
+        [(id<NGGlassComponent>)origGlass invalidateBackdrop];
+        NGPump(0.25);
+        NSDictionary *origMeta = [NGTheseusProbe inspectClear:origGlass];
+        NSString *origPngPath = [r.output stringByAppendingPathComponent:@"original-theseus-clear.png"];
+        NSDictionary *origSnap = [NGTheseusProbe snapshot:origGlass path:origPngPath];
+        [(id<NGGlassComponent>)origGlass setRenderingActive:NO];
+        [origGlass removeFromSuperview];
+        [sourceHost removeFromSuperview];
+
+        // Feed exact solid same color into our backboard renderer at the same dimensions/scale and verify
+        // exact iOS 17 (.iOS27) GlassRim.clear face formula + transparent corners + brightened rim,
+        // alongside original unmodified NGClearDockView GPU render.
+        NSUInteger ow = [origSnap[@"width"] unsignedIntegerValue];
+        NSUInteger oh = [origSnap[@"height"] unsignedIntegerValue];
+        BOOL parityChecked = NO;
+        double maxFaceErr255 = 999.0;
+        int rimLuma = 0, centerLuma = 0;
+        if ([origSnap[@"ready"] boolValue] && ow >= 100 && oh >= 40) {
+            MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                          width:ow height:oh mipmapped:NO];
+            sd.usage = MTLTextureUsageShaderRead;
+            sd.storageMode = MTLStorageModeShared;
+            id<MTLTexture> flatSrc = [device newTextureWithDescriptor:sd];
+            const double inR = 0.15, inG = 0.55, inB = 0.88;
+            std::vector<uint8_t> flat(ow * oh * 4);
+            for (size_t i = 0; i < ow * oh; ++i) {
+                flat[i * 4 + 0] = (uint8_t)lround(inB * 255.0);
+                flat[i * 4 + 1] = (uint8_t)lround(inG * 255.0);
+                flat[i * 4 + 2] = (uint8_t)lround(inR * 255.0);
+                flat[i * 4 + 3] = 255;
+            }
+            [flatSrc replaceRegion:MTLRegionMake2D(0, 0, ow, oh) mipmapLevel:0 withBytes:flat.data() bytesPerRow:ow * 4];
+            id<MTLTexture> bbOut = NGMakeDestinationTexture(device, ow, oh);
+            NGDockGeometryState parityGeo = { 358.0f, 88.0f, 30.0f, (float)ow / 358.0f, false, false, true };
+            id<MTLCommandBuffer> cbP = [queue commandBuffer];
+            BOOL okP = NGTheseusRenderToDestination(device, library, cbP, flatSrc, bbOut, &parityGeo, false);
+            [cbP commit];
+            [cbP waitUntilCompleted];
+            if (okP && cbP.status == MTLCommandBufferStatusCompleted) {
+                auto bbPx = NGReadTextureBGRA(bbOut);
+                NGWriteBGRAPNG(bbPx.data(), ow, oh, [r.output stringByAppendingPathComponent:@"backboard-theseus-clear.png"]);
+                // Analytical iOS 17 (.iOS27) GlassRim.clear face: black=0.125, white=1.08, saturation=1.06, maxLuma=1.0
+                double luma = 0.2126 * inR + 0.7152 * inG + 0.0722 * inB;
+                double offset = 0.125 + (1.08 - 0.125) * luma - luma;
+                double mR = inR + offset, mG = inG + offset, mB = inB + offset;
+                double mL = 0.2126 * mR + 0.7152 * mG + 0.0722 * mB;
+                double expR = fmin(fmax(mL + 1.06 * (mR - mL), 0.0), 1.0) * 255.0;
+                double expG = fmin(fmax(mL + 1.06 * (mG - mL), 0.0), 1.0) * 255.0;
+                double expB = fmin(fmax(mL + 1.06 * (mB - mL), 0.0), 1.0) * 255.0;
+
+                size_t ck = ((oh / 2) * ow + (ow / 2)) * 4;
+                double eB = fabs((double)bbPx[ck + 0] - expB);
+                double eG = fabs((double)bbPx[ck + 1] - expG);
+                double eR = fabs((double)bbPx[ck + 2] - expR);
+                maxFaceErr255 = fmax(eR, fmax(eG, eB));
+                centerLuma = (int)lround(0.2126 * bbPx[ck + 2] + 0.7152 * bbPx[ck + 1] + 0.0722 * bbPx[ck + 0]);
+
+                // Sample top border rim band (~1-2 px inside top center edge)
+                int maxRim = 0;
+                for (NSUInteger ry = 0; ry < MIN((NSUInteger)8, oh / 4); ++ry) {
+                    size_t rk = (ry * ow + (ow / 2)) * 4;
+                    if (bbPx[rk + 3] >= 200) {
+                        int rl = (int)lround(0.2126 * bbPx[rk + 2] + 0.7152 * bbPx[rk + 1] + 0.0722 * bbPx[rk + 0]);
+                        if (rl > maxRim) maxRim = rl;
+                    }
+                }
+                rimLuma = maxRim;
+                parityChecked = (maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma);
+            }
+        }
+        [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
+            name:@"backboard.gpu.parity_with_original_theseus_clear"
+        evidence:@{@"maxFaceErr255": @(maxFaceErr255), @"centerLuma": @(centerLuma), @"rimLuma": @(rimLuma),
+                   @"origMeta": origMeta ?: @{}, @"origSnap": origSnap ?: @{}}];
+    } else {
+        [sourceHost removeFromSuperview];
+        [r check:NO name:@"backboard.gpu.parity_with_original_theseus_clear" evidence:@{@"error": @"NGClearDockView missing"}];
+    }
+
+    NGTheseusRendererShutdown();
+    completion();
+}
+
+void NGRunDockTests(NGRecorder *recorder, UIView *root, dispatch_block_t completion) {
+    NGRunIPCTests(recorder);
+    NGRunDockLifecycleForClass(recorder, root, SBDockView.class);
+    NGRunDockLifecycleForClass(recorder, root, SBFloatingDockPlatterView.class);
+    NGRunBackboardMetalTests(recorder, root, completion);
+}

@@ -1,11 +1,21 @@
 {
   "name": "GlassSwitchDock",
   "package": "com.ning.glassswitchdock",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "author": "Ning&Vadim Drobinin&Hung Phan",
   "repository": "https://github.com/SorenNing/GlassSwitchDock-Build",
   "deployment": "15.0",
   "frameworks": [
+    "Foundation",
+    "UIKit",
+    "QuartzCore",
+    "CoreGraphics"
+  ],
+  "backboard_frameworks": [
+    "Foundation",
+    "Metal"
+  ],
+  "harness_frameworks": [
     "Foundation",
     "UIKit",
     "Metal",

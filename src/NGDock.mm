@@ -1,12 +1,67 @@
 #import "Bridge.h"
-#import <objc/runtime.h>
+#import "NGDockIPC.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
-#import "NGWallpaperBackdrop.h"
+#import <objc/runtime.h>
+#import <notify.h>
+#import <unistd.h>
 
 static char kNGDockBindingKey;
+static int gNGReadyNotifyToken = -1;
+static int gNGStateTokens[2] = {-1, -1};
+static uint64_t gNGPublishedStates[2] = {0ULL, 0ULL};
+static BOOL gNGRefreshVariant = NO;
+
+#ifdef NG_TESTING
+static BOOL gNGHasTestReadyOverride = NO;
+static uint64_t gNGTestReadyState = NG_DOCK_READY_IDENTITY_HOOKED;
+
+void NGSetTestBackboardReadyState(uint64_t state) {
+    gNGHasTestReadyOverride = YES;
+    gNGTestReadyState = state;
+    NGDockHandleBackboardStateChange();
+}
+#endif
+
 static NSHashTable<UIView *> *NGSeenDocks(void) {
-    static NSHashTable *seen; static dispatch_once_t once;
-    dispatch_once(&once, ^{ seen = [NSHashTable weakObjectsHashTable]; }); return seen;
+    static NSHashTable *seen;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ seen = [NSHashTable weakObjectsHashTable]; });
+    return seen;
+}
+
+uint64_t NGBackboardReadyState(void) {
+#ifdef NG_TESTING
+    if (gNGHasTestReadyOverride) return gNGTestReadyState;
+    return NG_DOCK_READY_IDENTITY_HOOKED;
+#else
+    if (gNGReadyNotifyToken < 0) {
+        int token = -1;
+        if (notify_register_check(NG_DOCK_BACKBOARD_READY_STATE, &token) == NOTIFY_STATUS_OK) {
+            gNGReadyNotifyToken = token;
+        }
+    }
+    if (gNGReadyNotifyToken < 0) return NG_DOCK_READY_OFF;
+    uint64_t state = NG_DOCK_READY_OFF;
+    if (notify_get_state(gNGReadyNotifyToken, &state) != NOTIFY_STATUS_OK) return NG_DOCK_READY_OFF;
+    return state;
+#endif
+}
+
+static void NGPublishDockGeometry(BOOL isFloating, uint64_t packed) {
+    int slot = isFloating ? 1 : 0;
+    if (gNGPublishedStates[slot] == packed && gNGStateTokens[slot] >= 0) return;
+    static const char *const kSlotNames[2] = { NG_DOCK_STATE_SLOT_DOCK, NG_DOCK_STATE_SLOT_FLOATING };
+    if (gNGStateTokens[slot] < 0) {
+        int token = -1;
+        if (notify_register_check(kSlotNames[slot], &token) == NOTIFY_STATUS_OK) {
+            gNGStateTokens[slot] = token;
+        }
+    }
+    if (gNGStateTokens[slot] >= 0) {
+        notify_set_state(gNGStateTokens[slot], packed);
+        gNGPublishedStates[slot] = packed;
+    }
 }
 
 static UIView *NGDockBackground(UIView *dock) {
@@ -14,223 +69,304 @@ static UIView *NGDockBackground(UIView *dock) {
     if ([dock respondsToSelector:getter]) {
         NSMethodSignature *signature = [dock methodSignatureForSelector:getter];
         if (signature.numberOfArguments == 2 && signature.methodReturnType[0] == '@') {
-            id object = ((id(*)(id,SEL))objc_msgSend)(dock,getter);
+            id object = ((id(*)(id, SEL))objc_msgSend)(dock, getter);
             if ([object isKindOfClass:UIView.class] && object != dock) return object;
         }
     }
-    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView"]) {
-        Ivar ivar = class_getInstanceVariable(dock.class,name.UTF8String);
+    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView", @"_platterView"]) {
+        Ivar ivar = class_getInstanceVariable(dock.class, name.UTF8String);
         if (ivar && ivar_getTypeEncoding(ivar)[0] == '@') {
-            id object = object_getIvar(dock,ivar);
+            id object = object_getIvar(dock, ivar);
             if ([object isKindOfClass:UIView.class] && object != dock) return object;
         }
     }
     return nil;
 }
 
+@interface NGDockBackdropView : UIView
+@property(nonatomic, copy, readonly) NSString *appliedFilterType;
+@property(nonatomic, readonly) BOOL filterAttached;
+- (BOOL)applyFilterType:(NSString *)filterType useProbeRadius:(BOOL)useProbeRadius force:(BOOL)force;
+@end
+
+@implementation NGDockBackdropView {
+    NSString *_groupName;
+    NSString *_appliedFilterType;
+    BOOL _backdropConfigured;
+    BOOL _filterAttached;
+    BOOL _appliedProbeRadius;
+}
+
++ (Class)layerClass {
+    return NSClassFromString(@"CABackdropLayer") ?: CALayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        static uint32_t counter = 0;
+        static uint32_t salt = 0;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ salt = arc4random(); });
+        uint32_t identifier = __atomic_add_fetch(&counter, 1u, __ATOMIC_ACQ_REL);
+        _groupName = [NSString stringWithFormat:@"com.ning.glassswitchdock.p%d.%08x.g%u",
+                      (int)getpid(), salt, identifier];
+        self.userInteractionEnabled = NO;
+        self.isAccessibilityElement = NO;
+        self.backgroundColor = UIColor.clearColor;
+        self.opaque = NO;
+        self.accessibilityIdentifier = @"NGDockGlass";
+    }
+    return self;
+}
+
+- (NSString *)appliedFilterType { return _appliedFilterType; }
+- (BOOL)filterAttached { return _filterAttached; }
+
+- (void)configureBackdropLayerIfNeeded {
+    if (_backdropConfigured) return;
+    CALayer *layer = self.layer;
+    Class backdropClass = NSClassFromString(@"CABackdropLayer");
+    if (!backdropClass || ![layer isKindOfClass:backdropClass]) return;
+    @try {
+        [layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+        [layer setValue:@NO forKey:@"windowServerAware"];
+        [layer setValue:_groupName forKey:@"groupName"];
+        [layer setValue:@"com.ning.glassswitchdock.glass" forKey:@"groupNamespace"];
+        [layer setValue:@YES forKey:@"ignoresScreenClip"];
+        [layer setValue:@(1.0) forKey:@"scale"];
+        _backdropConfigured = YES;
+    } @catch (__unused NSException *exception) {
+        _backdropConfigured = NO;
+    }
+}
+
+- (BOOL)applyFilterType:(NSString *)filterType useProbeRadius:(BOOL)useProbeRadius force:(BOOL)force {
+    if (!filterType.length) return NO;
+    [self configureBackdropLayerIfNeeded];
+    Class backdropClass = NSClassFromString(@"CABackdropLayer");
+    if (!backdropClass || ![self.layer isKindOfClass:backdropClass]) return NO;
+    if (!force && _filterAttached && [_appliedFilterType isEqualToString:filterType] &&
+        _appliedProbeRadius == useProbeRadius && self.layer.filters.count == 1) {
+        return YES;
+    }
+    Class filterClass = NSClassFromString(@"CAFilter");
+    if (!filterClass) return NO;
+    id filter = nil;
+    @try {
+        SEL sel = NSSelectorFromString(@"filterWithType:");
+        if ([filterClass respondsToSelector:sel]) {
+            filter = ((id(*)(id, SEL, id))objc_msgSend)(filterClass, sel, filterType);
+        }
+        if (filter && useProbeRadius) {
+            [filter setValue:@(0.01) forKey:@"inputRadius"];
+        }
+    } @catch (__unused NSException *exception) {
+        filter = nil;
+    }
+    if (!filter) {
+#ifdef NG_TESTING
+        _appliedFilterType = [filterType copy];
+        _appliedProbeRadius = useProbeRadius;
+        _filterAttached = YES;
+        return YES;
+#else
+        _filterAttached = NO;
+        return NO;
+#endif
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.layer.filters = @[filter];
+    [CATransaction commit];
+    _appliedFilterType = [filterType copy];
+    _appliedProbeRadius = useProbeRadius;
+    _filterAttached = YES;
+    return YES;
+}
+@end
+
 @interface NGDockBinding : NSObject
-@property(nonatomic,weak) UIView *dock;
-@property(nonatomic,weak) UIView *background;
-@property(nonatomic,strong) UIView *glass;
-@property(nonatomic,strong) NGWallpaperBackdrop *wallpaper;
-@property(nonatomic) CGFloat radius;
+@property(nonatomic, weak) UIView *dock;
+@property(nonatomic, weak) UIView *background;
+@property(nonatomic, strong) NGDockBackdropView *backdropView;
 @property(nonatomic) CGFloat backgroundAlpha;
-@property(nonatomic) BOOL ready;
-@property(nonatomic) BOOL updating;
-@property(nonatomic) BOOL queued;
-@property(nonatomic) BOOL dirty;
-@property(nonatomic) BOOL suspended;
-@property(nonatomic) NSUInteger renderedGeneration;
-@property(nonatomic) NSUInteger renderRequests;
-@property(nonatomic) NSUInteger idlePolls;
-@property(nonatomic) NSUInteger lastPollAttempts;
-@property(nonatomic,strong) UITraitCollection *lastTraits;
-@property(nonatomic,strong) NSTimer *timer;
+@property(nonatomic) CGFloat radius;
+@property(nonatomic) BOOL isFloating;
+@property(nonatomic) BOOL continuousCapsule;
+@property(nonatomic) uint64_t lastPackedState;
+@property(nonatomic) BOOL active;
 @end
 @implementation NGDockBinding
-- (void)dealloc { [_timer invalidate]; }
 @end
+
+static NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshVariant) {
+    NSString *base;
+    if (isFloating) {
+        base = isDark ? @NG_DOCK_FILTER_FLOATING_DARK : @NG_DOCK_FILTER_FLOATING_LIGHT;
+    } else {
+        base = isDark ? @NG_DOCK_FILTER_DOCK_DARK : @NG_DOCK_FILTER_DOCK_LIGHT;
+    }
+    return refreshVariant ? [base stringByAppendingString:@".v1"] : base;
+}
 
 static void NGDockRestore(NGDockBinding *binding) {
     if (!binding) return;
-    [binding.timer invalidate]; binding.timer = nil;
-    [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-    [binding.glass removeFromSuperview];
-    [binding.wallpaper removeFromSuperview];
-    binding.background.alpha = binding.backgroundAlpha;
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [binding.backdropView removeFromSuperview];
+        if (binding.background) {
+            binding.background.alpha = binding.backgroundAlpha;
+        }
+        [CATransaction commit];
+    }];
+    binding.active = NO;
 }
 
 void NGRemoveDock(UIView *dock) {
-    NGDockBinding *binding = objc_getAssociatedObject(dock,&kNGDockBindingKey);
+    if (!dock) return;
+    NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
     NGDockRestore(binding);
-    objc_setAssociatedObject(dock,&kNGDockBindingKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(dock, &kNGDockBindingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static BOOL NGDockVisible(NGDockBinding *binding) {
-    UIView *dock=binding.dock;
-    if (!dock.window || binding.background.hidden || dock.window.hidden) return NO;
-    for (UIView *v=dock;v;v=v.superview) {
-        CALayer *shown=v.layer.presentationLayer ?: v.layer;
-        if (v.hidden || shown.opacity<=0.01) return NO;
-    }
-    CGRect rect=[dock convertRect:dock.bounds toView:dock.window];
-    return !CGRectIsEmpty(CGRectIntersection(rect,dock.window.bounds));
-}
-
-static void NGDockSetVisibility(NGDockBinding *binding, BOOL ready) {
+static void NGDockApplyVisibility(NGDockBinding *binding, BOOL active) {
     [UIView performWithoutAnimation:^{
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        CGFloat nativeAlpha=ready ? 0 : binding.backgroundAlpha;
-        CGFloat glassAlpha=ready ? binding.backgroundAlpha : 0;
-        if (binding.background.alpha!=nativeAlpha) binding.background.alpha=nativeAlpha;
-        if (binding.glass.alpha!=glassAlpha) binding.glass.alpha=glassAlpha;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        UIView *host = binding.background.superview;
+        if (host && binding.backdropView.superview != host) {
+            [binding.backdropView removeFromSuperview];
+            [host insertSubview:binding.backdropView aboveSubview:binding.background];
+        } else if (host) {
+            NSArray<UIView *> *siblings = host.subviews;
+            NSUInteger nativeIdx = [siblings indexOfObjectIdenticalTo:binding.background];
+            NSUInteger glassIdx = [siblings indexOfObjectIdenticalTo:binding.backdropView];
+            if (active && glassIdx < nativeIdx) {
+                [host insertSubview:binding.backdropView aboveSubview:binding.background];
+            } else if (!active && glassIdx > nativeIdx) {
+                [host insertSubview:binding.backdropView belowSubview:binding.background];
+            }
+        }
+        CGFloat nativeAlpha = active ? 0.0 : binding.backgroundAlpha;
+        CGFloat glassAlpha = active ? binding.backgroundAlpha : 0.0;
+        if (binding.background.alpha != nativeAlpha) binding.background.alpha = nativeAlpha;
+        if (binding.backdropView.alpha != glassAlpha) binding.backdropView.alpha = glassAlpha;
         [CATransaction commit];
     }];
+    binding.active = active;
 }
-
-static void NGDockMarkReady(NGDockBinding *binding) {
-    if (!binding || !binding.wallpaper.hasFrame || !NGDockVisible(binding) || !NGDockEnabled()) return;
-    if (objc_getAssociatedObject(binding.dock,&kNGDockBindingKey)!=binding) return;
-    binding.ready=YES;
-    NGDockSetVisibility(binding,YES);
-}
-
-static void NGDockUpdateBackdrop(NGDockBinding *binding, BOOL force) {
-    if (!binding || binding.updating || objc_getAssociatedObject(binding.dock,&kNGDockBindingKey)!=binding) return;
-    binding.updating=YES;
-    @try {
-        if (!NGDockVisible(binding)) {
-            if (!binding.suspended) {
-                binding.suspended=YES;
-                [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-            }
-            return;
-        }
-        if (binding.suspended) { binding.suspended=NO; binding.dirty=YES; binding.idlePolls=0; binding.wallpaper.captureInterval=0.25; }
-        if (![binding.wallpaper updateForDock:binding.dock background:binding.background force:force]) {
-            if (!binding.wallpaper.hasFrame) {
-                binding.ready=NO;
-                [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-                NGDockSetVisibility(binding,NO);
-            }
-            return;
-        }
-        NSUInteger generation=binding.wallpaper.generation;
-        BOOL changed=generation!=binding.renderedGeneration;
-        BOOL geometryChanged=binding.dirty;
-        if (!changed && !geometryChanged) return;
-        binding.idlePolls=0; binding.wallpaper.captureInterval=0.25;
-        binding.renderedGeneration=generation; binding.lastPollAttempts=binding.wallpaper.captureAttempts;
-        binding.dirty=NO; binding.renderRequests++;
-        {
-            id<NGGlassComponent> component=(id)binding.glass;
-            if (geometryChanged) [component configureWithRadius:binding.radius source:binding.wallpaper excluded:@[]];
-            [component setRenderingActive:YES];
-            [component invalidateBackdrop];
-
-        }
-    } @finally { binding.updating=NO; }
-}
-
-static void NGDockArmPoll(NGDockBinding *binding) {
-    if (!binding || binding.timer || !binding.dock.window) return;
-    NSTimeInterval interval=binding.suspended ? 1.0 : binding.wallpaper.captureInterval;
-    __weak NGDockBinding *weak=binding;
-    binding.timer=[NSTimer timerWithTimeInterval:interval repeats:NO block:^(NSTimer *timer) {
-        NGDockBinding *b=weak;
-        if (!b) return;
-        b.timer=nil;
-        if (!b.dock.window || objc_getAssociatedObject(b.dock,&kNGDockBindingKey)!=b) return;
-        if (!NGDockEnabled()) { NGRefreshDock(b.dock); return; }
-        NGDockUpdateBackdrop(b,NO);
-        NGDockArmPoll(b);
-    }];
-    binding.timer.tolerance=interval*0.05;
-    [NSRunLoop.mainRunLoop addTimer:binding.timer forMode:NSRunLoopCommonModes];
-}
-
-static void NGDockSchedule(NGDockBinding *binding) {
-    if (!binding || binding.queued) return;
-    binding.queued=YES;
-    __weak NGDockBinding *weak=binding;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NGDockBinding *b=weak;
-        if (!b || objc_getAssociatedObject(b.dock,&kNGDockBindingKey)!=b) return;
-        b.queued=NO;
-        NGDockUpdateBackdrop(b,NO);
-        NGDockArmPoll(b);
-    });
-}
-
-#ifdef NG_TESTING
-NSDictionary *NGDockDiagnostics(UIView *dock) {
-    NGDockBinding *b=objc_getAssociatedObject(dock,&kNGDockBindingKey);
-    if (!b) return @{};
-    return @{@"renderRequests":@(b.renderRequests),@"ready":@(b.ready),@"suspended":@(b.suspended),
-        @"queued":@(b.queued),@"wallpaper":b.wallpaper.diagnostics ?: @{}};
-}
-#endif
 
 void NGRefreshDock(UIView *dock) {
     if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return;
     [NGSeenDocks() addObject:dock];
-    if (!NGDockEnabled() || !dock.window) { NGRemoveDock(dock); return; }
+    uint64_t readyState = NGBackboardReadyState();
+    if (!NGDockEnabled() || !dock.window || readyState == NG_DOCK_READY_OFF) {
+        NGRemoveDock(dock);
+        return;
+    }
     UIView *background = NGDockBackground(dock);
-    if (!background.superview || ![background isDescendantOfView:dock] || CGRectIsEmpty(background.bounds)) return;
-    NGDockBinding *binding = objc_getAssociatedObject(dock,&kNGDockBindingKey);
-    if (binding.updating) return;
-    if (binding && binding.background != background) { NGRemoveDock(dock); binding = nil; }
+    if (!background.superview || ![background isDescendantOfView:dock] || CGRectIsEmpty(background.bounds)) {
+        NGRemoveDock(dock);
+        return;
+    }
+
+    NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
+    if (binding && binding.background != background) {
+        NGRemoveDock(dock);
+        binding = nil;
+    }
     if (!binding) {
-        if (!NGBundleResources()) return;
-        binding = [NGDockBinding new]; binding.dock = dock; binding.background = background;
-        binding.backgroundAlpha = background.alpha; binding.dirty=YES;
+        binding = [NGDockBinding new];
+        binding.dock = dock;
+        binding.background = background;
+        binding.backgroundAlpha = (background.alpha > 0.01) ? background.alpha : 1.0;
+        binding.isFloating = [NSStringFromClass(dock.class) containsString:@"Floating"];
         CGRect frame = [background convertRect:background.bounds toView:background.superview];
-        binding.wallpaper=[[NGWallpaperBackdrop alloc] initWithFrame:CGRectZero];
-        [background.superview insertSubview:binding.wallpaper belowSubview:background];
-        {
-            Class cls = NSClassFromString(@"NGClearDockView");
-            if (!cls) { [binding.wallpaper removeFromSuperview]; return; }
-            binding.glass = [[cls alloc] initWithFrame:frame];
-            [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-            __weak NGDockBinding *weak = binding;
-            [(id<NGGlassComponent>)binding.glass setOnReady:^{ NGDockMarkReady(weak); }];
-
-        }
-        binding.glass.accessibilityIdentifier = @"NGDockGlass";
-        binding.glass.isAccessibilityElement = NO;
-        binding.glass.userInteractionEnabled = NO;
-        objc_setAssociatedObject(dock,&kNGDockBindingKey,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        binding.glass.alpha=0;
-        [background.superview insertSubview:binding.glass aboveSubview:background];
-
+        binding.backdropView = [[NGDockBackdropView alloc] initWithFrame:frame];
+        binding.backdropView.alpha = 0.0;
+        objc_setAssociatedObject(dock, &kNGDockBindingKey, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [background.superview insertSubview:binding.backdropView aboveSubview:background];
     }
-    UIView *glass = binding.glass;
-    if (glass.superview != background.superview) { [glass removeFromSuperview]; [background.superview insertSubview:glass aboveSubview:background]; }
-    CGRect frame=[background convertRect:background.bounds toView:background.superview];
-    if (!CGRectEqualToRect(glass.frame,frame)) { glass.frame=frame; binding.dirty=YES; }
-    if (!binding.lastTraits || [glass.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:binding.lastTraits]) {
-        binding.lastTraits=glass.traitCollection; binding.dirty=YES;
-    }
+
+    CGRect frame = [background convertRect:background.bounds toView:background.superview];
+    CGFloat w = CGRectGetWidth(background.bounds);
+    CGFloat h = CGRectGetHeight(background.bounds);
+    CGFloat shortSide = MIN(w, h);
     CGFloat radius = background.layer.cornerRadius;
-    if (radius <= 0) {
-        for (UIView *child in background.subviews) radius = MAX(radius,child.layer.cornerRadius);
+    if (radius <= 0.0) {
+        for (UIView *child in background.subviews) radius = MAX(radius, child.layer.cornerRadius);
     }
-    if (radius <= 0) radius = MIN(CGRectGetWidth(background.bounds),CGRectGetHeight(background.bounds))/2;
-    radius = MIN(radius,MIN(CGRectGetWidth(background.bounds),CGRectGetHeight(background.bounds))/2);
-    if (binding.radius!=radius) { binding.radius=radius; binding.dirty=YES; }
-    glass.hidden=background.hidden;
-    if (binding.wallpaper.superview!=background.superview) {
-        [binding.wallpaper removeFromSuperview];
-        [background.superview insertSubview:binding.wallpaper belowSubview:background];
-    }
-    if (binding.dirty) {
-        binding.wallpaper.captureInterval=0.25; binding.idlePolls=0;
-        [binding.timer invalidate]; binding.timer=nil;
-    }
-    if (binding.ready) NGDockSetVisibility(binding,YES);
-    NGDockSchedule(binding);
+    if (radius <= 0.0) radius = shortSide * 0.5;
+    radius = MIN(MAX(radius, 0.01), shortSide * 0.5);
+    BOOL continuousCapsule = (radius >= shortSide * 0.5 - 0.5);
+    BOOL isDark = (dock.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    CGFloat screenScale = dock.window.screen.scale > 0.0 ? dock.window.screen.scale : UIScreen.mainScreen.scale;
+
+    uint64_t packed = NGDockPackGeometryState((float)w, (float)h, (float)radius,
+                                              (float)screenScale, isDark, continuousCapsule);
+    NGPublishDockGeometry(binding.isFloating, packed);
+
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (!CGRectEqualToRect(binding.backdropView.frame, frame)) {
+            binding.backdropView.frame = frame;
+        }
+        binding.backdropView.hidden = background.hidden;
+        binding.backdropView.layer.cornerRadius = radius;
+        binding.backdropView.layer.cornerCurve = continuousCapsule ? kCACornerCurveContinuous : kCACornerCurveCircular;
+        binding.backdropView.layer.masksToBounds = YES;
+        [CATransaction commit];
+    }];
+
+    binding.radius = radius;
+    binding.continuousCapsule = continuousCapsule;
+    binding.lastPackedState = packed;
+
+    NSString *filterName = NGFilterNameForDock(binding.isFloating, isDark, gNGRefreshVariant);
+    BOOL useProbeRadius = (readyState == NG_DOCK_READY_PROBE_FALLBACK);
+    BOOL attached = [binding.backdropView applyFilterType:filterName
+                                           useProbeRadius:useProbeRadius
+                                                    force:NO];
+    NGDockApplyVisibility(binding, attached);
 }
 
 void NGRefreshDocks(void) {
-    for (UIView *dock in NGSeenDocks().allObjects) NGRefreshDock(dock);
+    for (UIView *dock in NGSeenDocks().allObjects) {
+        NGRefreshDock(dock);
+    }
 }
+
+void NGDockHandleBackboardStateChange(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ NGDockHandleBackboardStateChange(); });
+        return;
+    }
+    gNGRefreshVariant = !gNGRefreshVariant;
+    gNGPublishedStates[0] = 0ULL;
+    gNGPublishedStates[1] = 0ULL;
+    NGRefreshDocks();
+}
+
+#ifdef NG_TESTING
+NSDictionary *NGDockDiagnostics(UIView *dock) {
+    NGDockBinding *b = objc_getAssociatedObject(dock, &kNGDockBindingKey);
+    if (!b) return @{@"mode": @"backboard-cabackdrop", @"bound": @NO, @"hasWallpaperCapture": @NO};
+    return @{
+        @"mode": @"backboard-cabackdrop",
+        @"bound": @YES,
+        @"active": @(b.active),
+        @"hasWallpaperCapture": @NO,
+        @"isFloating": @(b.isFloating),
+        @"radius": @(b.radius),
+        @"continuousCapsule": @(b.continuousCapsule),
+        @"packedState": @(b.lastPackedState),
+        @"filterType": b.backdropView.appliedFilterType ?: @"",
+        @"filterAttached": @(b.backdropView.filterAttached),
+        @"nativeAlpha": @(b.background.alpha),
+        @"glassAlpha": @(b.backdropView.alpha),
+        @"readyState": @(NGBackboardReadyState()),
+    };
+}
+#endif
