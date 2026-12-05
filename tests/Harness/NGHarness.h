@@ -8,6 +8,7 @@
 // Declared separately to avoid depending on generated Swift header visibility.
 @interface NGTheseusProbe : NSObject
 + (NSDictionary *)inspectClear:(UIView *)view;
++ (NSDictionary *)stopRenderer:(UIView *)view;
 + (NSDictionary *)snapshot:(UIView *)view path:(NSString *)path;
 + (NSDictionary *)settings;
 @end
@@ -31,7 +32,10 @@
 @property(nonatomic, strong) UIView *backgroundView;
 @property(nonatomic, strong) UIButton *icon;
 @end
-@interface SBFloatingDockPlatterView : SBDockView
+// Production floating platter is not assumed to inherit from SBDockView.
+@interface SBFloatingDockPlatterView : UIView
+@property(nonatomic, strong) UIView *backgroundView;
+@property(nonatomic, strong) UIButton *icon;
 @end
 
 FOUNDATION_EXPORT NSArray<UIView *> *NGDescendants(UIView *root);

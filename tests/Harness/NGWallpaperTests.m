@@ -19,6 +19,12 @@ static void NGRunWallpaperCase(NGRecorder *r, UIView *root, NSInteger style, dis
     NGWritePreferences(YES,style);
     NGSwapWallpaperView *old=[[NGSwapWallpaperView alloc] initWithFrame:root.bounds];
     old.opaque=YES; [root insertSubview:old atIndex:0]; [old setNeedsDisplay];
+    // Reverse traversal sees these eight invalid transition views before old.
+    NSMutableArray<UIView *> *badCandidates=[NSMutableArray array];
+    for (NSUInteger i=0;i<8;i++) {
+        NGSwapWallpaperView *bad=[[NGSwapWallpaperView alloc] initWithFrame:CGRectMake(0,0,120,120)];
+        bad.opaque=YES; [root addSubview:bad]; [bad setNeedsDisplay]; [badCandidates addObject:bad];
+    }
     SBDockView *dock=[[SBDockView alloc] initWithFrame:CGRectMake(15,366,root.bounds.size.width-30,84)];
     [root addSubview:dock]; CGFloat nativeAlpha=dock.backgroundView.alpha; NGRefreshFixtureDock(dock);
     NGWallpaperAfter(1.2, ^{
@@ -27,6 +33,11 @@ static void NGRunWallpaperCase(NGRecorder *r, UIView *root, NSInteger style, dis
             if ([v isKindOfClass:NGWallpaperBackdrop.class]) capture=(id)v;
             if ([NSStringFromClass(v.class) isEqualToString:@"NGClearDockView"] || [v isKindOfClass:GLSGlassView.class]) material=v;
         }
+        [r check:badCandidates.count==8 && capture.hasFrame &&
+            [capture.diagnostics[@"valid"] boolValue]
+            name:[prefix stringByAppendingString:@"eight_invalid_candidates_do_not_starve_valid_source"]
+            evidence:capture.diagnostics ?: @{}];
+        for (UIView *bad in badCandidates) [bad removeFromSuperview];
         NSDictionary *before=capture.diagnostics; NSUInteger epoch=capture.sourceEpoch;
         dispatch_block_t stale=style==0 ? [[material valueForKey:@"onReady"] copy] : nil;
         NGSwapWallpaperView *replacement=[[NGSwapWallpaperView alloc] initWithFrame:root.bounds];

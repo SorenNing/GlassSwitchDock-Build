@@ -61,6 +61,14 @@ final class NGTheseusProbe: NSObject {
         return fields as NSDictionary
     }
 
+    // Simulate vendor lifecycle stopping a ready renderer without changing inputs.
+    @objc static func stopRenderer(_ view: UIView) -> NSDictionary {
+        guard let glass = view as? TheseusView else { return ["stopped": false] }
+        let wasRendering = glass.isRendering
+        glass.pauseRendering()
+        return ["wasRendering": wasRendering, "stopped": !glass.isRendering]
+    }
+
     @objc static func snapshot(_ view: UIView, path: String) -> NSDictionary {
         guard let glass = view as? TheseusView, let image = glass.captureSnapshot,
               let data = image.dataProvider?.data else { return ["ready": false] }

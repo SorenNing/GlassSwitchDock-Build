@@ -16,14 +16,15 @@ FOUNDATION_EXPORT void NGRefreshDock(UIView *dock);
 FOUNDATION_EXPORT void NGRefreshDocks(void);
 FOUNDATION_EXPORT void NGRemoveDock(UIView *dock);
 FOUNDATION_EXPORT void NGRefreshAll(void);
-// Shared, privacy-safe phase logger: once per (stage, dock kind, style), <=96
-// records per process. All call sites are on the main queue.
+// Shared, privacy-safe phase logger: deduplicated by stage/kind/style/flags,
+// with a hard cap of 128 records per process. Main queue only.
 typedef NS_ENUM(NSUInteger, NGDockStage) {
     NGDockStageLoaded, NGDockStageHookPending, NGDockStageHookReady,
     NGDockStageHookCalled, NGDockStageMountEnter, NGDockStageMountRejected,
     NGDockStageResourcesMissing, NGDockStageRendererMissing, NGDockStageMounted,
     NGDockStageSuspended, NGDockStageSourcePending, NGDockStageSourceReady,
     NGDockStageGPUWaiting, NGDockStageGPUReady, NGDockStageRestored,
+    NGDockStageDiscovery, NGDockStageCaptureFailed, NGDockStageBridgeState,
     NGDockStageCount
 };
 FOUNDATION_EXPORT void NGDockLogStage(NGDockStage stage, Class _Nullable dockClass, NSInteger style, NSUInteger flags);

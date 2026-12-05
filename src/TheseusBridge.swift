@@ -54,10 +54,19 @@ final class NGClearDockView: TheseusView {
     @objc(invalidateBackdrop) func invalidateBackdrop() { invalidateBackground() }
     @objc(setRenderingActive:) func setRenderingActive(_ value: Bool) {
         if active == value && (value ? isRendering : !isRendering) { return }
+        let recovering = value && active && !isRendering
         active = value
         if value && window != nil {
             if !isRendering { resumeRendering() }
         } else if isRendering { pauseRendering() }
+        // Only phase bits, never device names, image content or object dumps.
+        var flags: UInt = 0
+        if value { flags |= 1 }
+        if window != nil { flags |= 2 }
+        if isRendering { flags |= 4 }
+        if TheseusSettings.shared.shouldUseFallback { flags |= 8 }
+        if recovering { flags |= 16 }
+        NGDockLogStage(.bridgeState, nil, 0, flags)
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()

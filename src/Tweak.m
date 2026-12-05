@@ -9,18 +9,21 @@ static void (*gDockLayout)(id,SEL), (*gDockWindow)(id,SEL);
 static void (*gFloatingLayout)(id,SEL), (*gFloatingWindow)(id,SEL);
 void NGDockLogStage(NGDockStage stage, Class dockClass, NSInteger style, NSUInteger flags) {
     if (!NSThread.isMainThread || stage>=NGDockStageCount) return;
-    static uint32_t seen[6];
+    static uint64_t seen[128];
+    static NSUInteger count;
     NSUInteger kind=[dockClass isSubclassOfClass:NSClassFromString(@"SBFloatingDockPlatterView")] ? 1 :
         [dockClass isSubclassOfClass:NSClassFromString(@"SBDockView")] ? 0 : 2;
     NSUInteger slot=kind*2+(style==1 ? 1 : 0);
-    uint32_t bit=1u<<stage;
-    if (seen[slot]&bit) return;
-    seen[slot]|=bit;
+    uint64_t key=((uint64_t)stage<<48)|((uint64_t)slot<<40)|(flags&0xffffffffu);
+    for (NSUInteger i=0;i<count;i++) if (seen[i]==key) return;
+    if (count>=128) return;
+    seen[count++]=key;
     static NSString *const names[]={@"loaded",@"hook-pending",@"hook-ready",@"hook-called",
         @"mount-enter",@"mount-rejected",@"resources-missing",@"renderer-missing",@"mounted",
-        @"suspended",@"source-pending",@"source-ready",@"gpu-waiting",@"gpu-ready",@"restored"};
+        @"suspended",@"source-pending",@"source-ready",@"gpu-waiting",@"gpu-ready",@"restored",
+        @"discovery",@"capture-failed",@"bridge-state"};
     // No paths, image hashes/pixels, capture rectangles, or arbitrary object dumps.
-    NSLog(@"[GlassDynamicDock] diagnostic=presentation-v1 stage=%@ dock=%lu style=%ld flags=%lu",
+    NSLog(@"[GlassDynamicDock] diagnostic=presentation-v2 stage=%@ dock=%lu style=%ld flags=%lu",
         names[stage],(unsigned long)kind,(long)style,(unsigned long)flags);
 }
 static void NGDockLayout(UIView *s,SEL c) { if (gDockLayout) gDockLayout(s,c); NGDockLogStage(NGDockStageHookCalled,s.class,NGDockStyle(),0); NGRefreshDock(s); }

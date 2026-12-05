@@ -163,10 +163,20 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
                     [r check:capture.captureAttempts-beforeAttempts<=1 && capture.generation==beforeGeneration
                         name:NGDockID(cls,style,@"layout_burst_capture_budget")
                         evidence:@{@"attemptsBefore":@(beforeAttempts),@"attemptsAfter":@(capture.captureAttempts),@"generationBefore":@(beforeGeneration),@"generationAfter":@(capture.generation)}];
+                    NSDictionary *stopped=style==0 ? [NGTheseusProbe stopRenderer:material] : @{};
                     for (NSUInteger i=0;i<100;i++) NGRefreshFixtureDock(dock);
                     [r check:NGMaterialCount(dock)==1 name:NGDockID(cls,style,@"refresh_idempotent") evidence:@{@"count":@(NGMaterialCount(dock))}];
                     NGAfter(0.15, ^{
                         NSDictionary *afterBudget=NGDockDiagnostics(dock);
+                        if (style==0) {
+                            NSDictionary *resumed=[NGTheseusProbe inspectClear:material];
+                            [r check:[beforeBudget[@"ready"] boolValue] && [stopped[@"wasRendering"] boolValue] &&
+                                [stopped[@"stopped"] boolValue] && [resumed[@"isRendering"] boolValue] &&
+                                [afterBudget[@"ready"] boolValue] && capture.generation==beforeGeneration &&
+                                [beforeBudget[@"renderRequests"] isEqual:afterBudget[@"renderRequests"]]
+                                name:NGDockID(cls,style,@"ready_stopped_renderer_recovers_unchanged")
+                                evidence:@{@"before":beforeBudget,@"stopped":stopped,@"after":afterBudget,@"renderer":resumed}];
+                        }
                         [r check:[beforeBudget[@"renderRequests"] isEqual:afterBudget[@"renderRequests"]] &&
                             [afterBudget[@"wallpaper"][@"sourceDiscoveries"] unsignedIntegerValue]<=[beforeBudget[@"wallpaper"][@"sourceDiscoveries"] unsignedIntegerValue]+1
                             name:NGDockID(cls,style,@"unchanged_pixels_skip_gpu_and_discovery") evidence:@{@"before":beforeBudget,@"after":afterBudget}];

@@ -85,6 +85,19 @@
 }
 @end
 @implementation SBFloatingDockPlatterView
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        _backgroundView = [[UIView alloc] initWithFrame:self.bounds];
+        _backgroundView.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.15];
+        _backgroundView.layer.cornerRadius = 30; _backgroundView.userInteractionEnabled = NO;
+        [self addSubview:_backgroundView];
+        _icon = [UIButton buttonWithType:UIButtonTypeSystem];
+        _icon.frame = CGRectMake(28, 15, 52, 52); _icon.backgroundColor = UIColor.systemIndigoColor;
+        _icon.layer.cornerRadius = 12; [_icon setImage:[UIImage systemImageNamed:@"app.fill"] forState:UIControlStateNormal];
+        [self addSubview:_icon];
+    }
+    return self;
+}
 @end
 
 NSArray<UIView *> *NGDescendants(UIView *root) {

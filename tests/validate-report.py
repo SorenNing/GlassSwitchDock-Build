@@ -20,19 +20,21 @@ def validate(path):
     checks = report.get('checks',[]); ids = [v.get('id') for v in checks]; present = set(ids)
     if len(present) != len(ids): errors.append('duplicate assertion ids')
     errors.extend('failed assertion: '+str(v.get('id')) for v in checks if v.get('passed') is not True)
-    required = {'hooks.install_once_per_method','hooks.no_global_uiview_or_switch_hook','hooks.window_layout_reaches_binding','environment.simulator_only','preferences.isolated_test_path', 'theseus.original_global_defaults',
+    required = {'hooks.install_once_per_method','hooks.no_global_uiview_or_switch_hook','hooks.window_layout_reaches_binding','hooks.independent_floating_window_layout_reaches_binding','environment.simulator_only','preferences.isolated_test_path', 'theseus.original_global_defaults',
                 'theseus.no_global_style_quality_or_accessibility_side_effects','resource.metal_device_required',
                 'resource.theseus.load_original_metallib','resource.glassify.load_original_metallib',
                 'resource.glassify.actual_shader_execution_readback','resource.glassify.actual_renderer_initializes'}
     for style in range(2):
         required.update(f'wallpaper.{style}.'+name for name in (
-            'replacement_beats_attached_old_source','spatial_input_resolution_budget',
+            'eight_invalid_candidates_do_not_starve_valid_source','replacement_beats_attached_old_source','spatial_input_resolution_budget',
             'invalidated_old_completion_cannot_reveal','reentrant_late_capture_rejected',
             'black_wallpaper_replaces_old_pixels','failed_source_expires_to_native'))
     for cls in ('SBDockView','SBFloatingDockPlatterView'):
         for style in ('theseusClear','glassifyProminentClear'):
             suffixes = DOCK if style=='theseusClear' else tuple(v for v in DOCK if v not in ('clear_optics_with_neutral_side_band','container_geometry_only','side_band_darkening_removed','actual_metal_backend_no_fallback'))+('exact_prominent_clear_config',)
             required.update('dock.'+cls+'.'+style+'.'+v for v in suffixes)
+            if style=='theseusClear':
+                required.add('dock.'+cls+'.'+style+'.ready_stopped_renderer_recovers_unchanged')
             required.add('screenshot.dock.'+cls+'.'+style+'.render')
         required.add('dock.'+cls+'.disable_restores_background')
     for missing in sorted(required-present): errors.append('missing required assertion: '+missing)

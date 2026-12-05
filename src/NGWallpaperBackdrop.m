@@ -1,4 +1,5 @@
 #import "NGWallpaperBackdrop.h"
+#import "Bridge.h"
 #import "NGWallpaperPolicy.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -19,14 +20,21 @@
 }
 @end
 
-static void NGCollectWallpaperViews(UIView *view, UIView *dock, NSMutableArray<UIView *> *result, NSUInteger *budget) {
+static void NGCollectWallpaperViews(UIView *view, UIView *dock, UIWindow *dockWindow, CGRect capture, NSMutableArray<UIView *> *result, NSUInteger *budget) {
     if (!view || !*budget || result.count>=8 || view == dock || view.hidden || view.alpha <= 0.01 || [view isKindOfClass:NGWallpaperBackdrop.class]) return;
     (*budget)--;
     BOOL containsDock = [dock isDescendantOfView:view];
     NSString *name = NSStringFromClass(view.class);
-    if (!containsDock && [name containsString:@"Wallpaper"] && view.bounds.size.width > 100 && view.bounds.size.height > 100)
-        [result addObject:view];
-    for (UIView *child in view.subviews.reverseObjectEnumerator) NGCollectWallpaperViews(child,dock,result,budget);
+    if (!containsDock && [name containsString:@"Wallpaper"] && view.bounds.size.width > 100 && view.bounds.size.height > 100) {
+        // Do not spend the eight-source limit on offscreen/partial transition
+        // views. In SpringBoard those can precede the actual home wallpaper.
+        CGRect rect=[dockWindow convertRect:capture toView:view];
+        CGRect visible=CGRectIntersection(rect,view.bounds);
+        if (!CGRectIsEmpty(rect) && !CGRectIsNull(visible) &&
+            visible.size.width*visible.size.height>=rect.size.width*rect.size.height*0.98)
+            [result addObject:view];
+    }
+    for (UIView *child in view.subviews.reverseObjectEnumerator) NGCollectWallpaperViews(child,dock,dockWindow,capture,result,budget);
 }
 
 static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
@@ -148,8 +156,11 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
         NSUInteger budget=1600;
         for (UIWindow *candidate in ordered) {
             if (candidate.hidden || candidate.alpha<=0.01 || candidate.screen!=window.screen) continue;
-            NGCollectWallpaperViews(candidate,dock,candidates,&budget);
+            NGCollectWallpaperViews(candidate,dock,window,capture,candidates,&budget);
         }
+        // Candidate count (0...8) and traversal exhaustion only; no paths/pixels.
+        NGDockLogStage(NGDockStageDiscovery,dock.class,NGDockStyle(),
+            MIN(candidates.count,8u)|(budget==0 ? 16u : 0u));
     }
     // One input pixel per point; output optics/drawable resolution are unchanged.
     // Preserve spatial wallpaper detail and the full 96-point refraction margin.
@@ -228,6 +239,8 @@ static NSDictionary *NGInspectWallpaperImage(UIImage *image) {
     // Transitions may momentarily hide the wallpaper. Keep the last valid GPU
     // input rather than toggling back to the system background on one failure.
     _failures++; _lastCapture=CACurrentMediaTime();
+    NGDockLogStage(NGDockStageCaptureFailed,dock.class,NGDockStyle(),
+        (_hasFrame ? 1u : 0u)|(candidates.count ? 2u : 0u));
     _diagnostics=@{@"valid":@(_hasFrame),@"reason":_hasFrame ? @"Transient capture failure; retained previous frame" : @"No valid wallpaper frame; native background retained",
         @"candidateCount":@(candidates.count)};
     return _hasFrame;

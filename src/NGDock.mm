@@ -171,6 +171,10 @@ static void NGDockUpdateBackdrop(NGDockBinding *binding, BOOL force) {
         NSUInteger generation=binding.wallpaper.generation;
         BOOL changed=generation!=binding.renderedGeneration;
         BOOL geometryChanged=binding.dirty;
+        // SpringBoard lifecycle delivery can stop the vendor renderer without
+        // changing wallpaper bytes. Recover it BEFORE the unchanged-frame gate;
+        // a ready binding otherwise remains permanently stopped.
+        if (binding.style==0) [(id<NGGlassComponent>)binding.glass setRenderingActive:YES];
         if (!NGDockNeedsRender(changed,geometryChanged,binding.ready,binding.waitingForGlassifyFrame)) {
             NSUInteger attempts=binding.wallpaper.captureAttempts;
             if (attempts!=binding.lastPollAttempts) {

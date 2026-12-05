@@ -2,6 +2,7 @@
 #import <dlfcn.h>
 #import <stdlib.h>
 #import <unistd.h>
+#import "NGResourcePaths.h"
 
 static char kNGResourceAnchor;
 static NSString *const kNGDomain = @"com.ning.glassswitchdock";
@@ -11,13 +12,10 @@ NSString *NGInstallPrefix(void) {
     if (!dladdr(&kNGResourceAnchor, &info) || !info.dli_fname) return nil;
     char resolved[PATH_MAX] = {0};
     const char *raw = realpath(info.dli_fname, resolved) ?: info.dli_fname;
-    NSString *path = [NSString stringWithUTF8String:raw];
-    for (NSString *suffix in @[@"/Library/MobileSubstrate/DynamicLibraries/GlassSwitchDock.dylib",
-                               @"/usr/lib/TweakInject/GlassSwitchDock.dylib",
-                               @"/Library/PreferenceBundles/GlassSwitchDockPrefs.bundle/GlassSwitchDockPrefs"]) {
-        if ([path hasSuffix:suffix]) return [path substringToIndex:path.length-suffix.length];
-    }
-    return nil;
+    size_t prefixLength=0;
+    if (!NGResourcePrefixLength(raw,&prefixLength)) return nil;
+    // The helper returns UTF-8 bytes, not NSString UTF-16 character indices.
+    return prefixLength ? [[NSString alloc] initWithBytes:raw length:prefixLength encoding:NSUTF8StringEncoding] : @"/";
 }
 
 NSBundle *NGBundleResources(void) {

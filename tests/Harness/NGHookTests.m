@@ -19,10 +19,17 @@ void NGRunHookTests(NGRecorder *r,UIView *root,dispatch_block_t completion) {
     NGWritePreferences(YES,0);
     SBDockView *view=[[SBDockView alloc] initWithFrame:CGRectMake(15,366,root.bounds.size.width-30,84)];
     [root addSubview:view];
+    SBFloatingDockPlatterView *platter=[[SBFloatingDockPlatterView alloc] initWithFrame:CGRectMake(15,480,root.bounds.size.width-30,84)];
+    [root addSubview:platter];
     [view setNeedsLayout]; [view layoutIfNeeded];
+    [platter setNeedsLayout]; [platter layoutIfNeeded];
     // No direct NGRefreshDock call: this must enter through the installed window/layout hook.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(0.15*NSEC_PER_SEC)),dispatch_get_main_queue(), ^{
         [r check:NGDockDiagnostics(view).count>0 name:@"hooks.window_layout_reaches_binding" evidence:NGDockDiagnostics(view)];
-        NGRemoveDock(view); [view removeFromSuperview]; completion();
+        [r check:![SBFloatingDockPlatterView isSubclassOfClass:SBDockView.class] &&
+            NGDockDiagnostics(platter).count>0 name:@"hooks.independent_floating_window_layout_reaches_binding"
+            evidence:NGDockDiagnostics(platter)];
+        NGRemoveDock(view); [view removeFromSuperview];
+        NGRemoveDock(platter); [platter removeFromSuperview]; completion();
     });
 }
