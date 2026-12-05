@@ -1,6 +1,6 @@
 Package: com.ning.glassswitchdock
 Name: GlassDynamicDock
-Version: 0.1.19
+Version: 0.1.20
 Architecture: iphoneos-arm64e
 Description: SpringBoard-only dynamic Dock refraction using original Theseus and Glassify.
 Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader

@@ -187,7 +187,13 @@ def verify(path, arch, native=True):
             require(files[name][:4] == b'MTLB', 'Invalid Metal library: '+name)
     for name in (prefs+'/icon.png', prefs+'/icon@2x.png', prefs+'/icon@3x.png', base+'usr/share/icons/com.ning.glassswitchdock.png'):
         require(files[name].startswith(b'\x89PNG\r\n\x1a\n'), 'Invalid PNG '+name)
-    require(plistlib.loads(files[prefs+'/Info.plist']).get('CFBundleExecutable') == 'GlassSwitchDockPrefs', 'Wrong prefs executable')
+    prefs_info = plistlib.loads(files[prefs+'/Info.plist'])
+    require(prefs_info.get('CFBundleExecutable') == 'GlassSwitchDockPrefs', 'Wrong prefs executable')
+    for key in ('CFBundleVersion', 'CFBundleShortVersionString'):
+        require(prefs_info.get(key) == CONFIG['version'], 'Wrong prefs '+key)
+    for name in resource_files:
+        if name.endswith('/Info.plist'):
+            require(plistlib.loads(files[name]).get('CFBundleVersion') == CONFIG['version'], 'Wrong resource bundle version: '+name)
     ent = plistlib.loads(files[entry]); ent = ent.get('entry', ent)
     require(ent.get('bundle') == 'GlassSwitchDockPrefs', 'Wrong PreferenceLoader bundle')
     require(plistlib.loads(files[filt]).get('Filter', {}).get('Bundles') == ['com.apple.springboard'], 'Filter must be SpringBoard only')
