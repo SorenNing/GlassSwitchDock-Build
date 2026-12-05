@@ -21,9 +21,6 @@
     if (![NSJSONSerialization isValidJSONObject:@[payload]]) payload = [payload description];
     [_checks addObject:@{@"id": name, @"passed": @(success), @"evidence": payload}];
     NSLog(@"[NGRegression] %@ %@ %@", success ? @"PASS" : @"FAIL", name, payload);
-    NSDictionary *progress=@{@"status":@"running",@"failures":@(_failures),@"checks":_checks};
-    NSData *json=[NSJSONSerialization dataWithJSONObject:progress options:NSJSONWritingPrettyPrinted error:nil];
-    [json writeToFile:[_output stringByAppendingPathComponent:@"progress.json"] atomically:YES];
 }
 - (void)capture:(UIView *)view name:(NSString *)name {
     [view layoutIfNeeded]; [CATransaction flush];
@@ -57,6 +54,11 @@
 }
 @end
 
+@implementation NGEventSpy
+- (instancetype)init { if ((self = [super init])) _values = [NSMutableArray array]; return self; }
+- (void)changed:(UISwitch *)sender { _count++; [_values addObject:@(sender.on)]; }
+@end
+
 @implementation NGPatternView
 - (void)drawRect:(CGRect)rect {
     CGContextRef context = UIGraphicsGetCurrentContext();
@@ -85,19 +87,6 @@
 }
 @end
 @implementation SBFloatingDockPlatterView
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        _backgroundView = [[UIView alloc] initWithFrame:self.bounds];
-        _backgroundView.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.15];
-        _backgroundView.layer.cornerRadius = 30; _backgroundView.userInteractionEnabled = NO;
-        [self addSubview:_backgroundView];
-        _icon = [UIButton buttonWithType:UIButtonTypeSystem];
-        _icon.frame = CGRectMake(28, 15, 52, 52); _icon.backgroundColor = UIColor.systemIndigoColor;
-        _icon.layer.cornerRadius = 12; [_icon setImage:[UIImage systemImageNamed:@"app.fill"] forState:UIControlStateNormal];
-        [self addSubview:_icon];
-    }
-    return self;
-}
 @end
 
 NSArray<UIView *> *NGDescendants(UIView *root) {
@@ -110,9 +99,9 @@ void NGPump(NSTimeInterval seconds) {
     do { [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]]; }
     while (until.timeIntervalSinceNow > 0);
 }
-void NGWritePreferences(BOOL enabledDock, NSInteger dockStyle) {
+void NGWritePreferences(BOOL enabledDock) {
     NSString *domain = NSProcessInfo.processInfo.environment[@"NG_TEST_PREFS_DOMAIN"] ?: @"com.ning.glassswitchdock";
-    NSDictionary *values = @{@"enabledDock": @(enabledDock), @"dockStyle": @(dockStyle)};
+    NSDictionary *values = @{@"enabledDock": @(enabledDock)};
     (void)domain;
     for (NSString *key in values) {
         if (!NGStorePreference(key, values[key]))

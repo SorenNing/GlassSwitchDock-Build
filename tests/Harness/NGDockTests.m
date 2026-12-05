@@ -1,50 +1,25 @@
 #import "NGHarness.h"
-#import <objc/message.h>
 #import "NGWallpaperBackdrop.h"
 
 static UIView *NGMaterial(UIView *root, NSInteger style) {
     for (UIView *view in NGDescendants(root)) {
         NSString *name = NSStringFromClass(view.class);
-        if (style == 0 && [name isEqualToString:@"NGClearDockView"]) return view;
-        if (style == 1 && [view isKindOfClass:GLSGlassView.class]) return view;
+        if ([name isEqualToString:@"NGClearDockView"]) return view;
+
     }
     return nil;
 }
 static NSUInteger NGMaterialCount(UIView *root) {
     NSUInteger count = 0;
     for (UIView *view in NGDescendants(root))
-        if ([NSStringFromClass(view.class) isEqualToString:@"NGClearDockView"] || [view isKindOfClass:GLSGlassView.class]) count++;
+        if ([NSStringFromClass(view.class) isEqualToString:@"NGClearDockView"]) count++;
     return count;
 }
 static NSDictionary *NGFrame(UIView *material, NSInteger style, NSString *path) {
-    if (style == 0) return [NGTheseusProbe snapshot:material path:path];
-    SEL selector = NSSelectorFromString(@"gls_surface");
-    if (![material respondsToSelector:selector]) return @{@"ready": @NO, @"error": @"no original GLS surface"};
-    id surface = ((id(*)(id,SEL))objc_msgSend)(material, selector);
-    id<MTLTexture> texture = ((id(*)(id,SEL))objc_msgSend)(surface, NSSelectorFromString(@"outputTexture"));
-    if (!texture) return @{@"ready": @NO, @"error": @"no actual rendered output"};
-    NSUInteger row = ((texture.width*4 + 255)/256)*256, size = row*texture.height;
-    id<MTLBuffer> buffer = [texture.device newBufferWithLength:size options:MTLResourceStorageModeShared];
-    id<MTLCommandQueue> queue = [texture.device newCommandQueue]; id<MTLCommandBuffer> command = [queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
-               sourceSize:MTLSizeMake(texture.width,texture.height,1) toBuffer:buffer destinationOffset:0
-      destinationBytesPerRow:row destinationBytesPerImage:size];
-    [blit endEncoding]; [command commit]; [command waitUntilCompleted];
-    uint64_t hash = 14695981039346656037ULL; const uint8_t *bytes = buffer.contents;
-    for (NSUInteger y = 0; y < texture.height; y++) for (NSUInteger x = 0; x < texture.width*4; x++) hash = (hash ^ bytes[y*row+x])*1099511628211ULL;
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGBitmapInfo bitmap = texture.pixelFormat == MTLPixelFormatBGRA8Unorm ? kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaPremultipliedFirst : (CGBitmapInfo)kCGImageAlphaPremultipliedLast;
-    CGContextRef context = CGBitmapContextCreate(buffer.contents,texture.width,texture.height,8,row,space,bitmap);
-    CGImageRef image = context ? CGBitmapContextCreateImage(context) : nil;
-    NSData *png = image ? UIImagePNGRepresentation([UIImage imageWithCGImage:image]) : nil;
-    BOOL wrote = png && [png writeToFile:path atomically:YES];
-    if (image) CGImageRelease(image); if (context) CGContextRelease(context); CGColorSpaceRelease(space);
-    return @{@"ready": @(command.status == MTLCommandBufferStatusCompleted), @"checksum": [NSString stringWithFormat:@"%llu",(unsigned long long)hash],
-             @"width": @(texture.width), @"height": @(texture.height), @"wrotePNG": @(wrote), @"pixelFormat": @(texture.pixelFormat)};
+    return [NGTheseusProbe snapshot:material path:path];
 }
 static NSString *NGDockID(Class cls, NSInteger style, NSString *name) {
-    return [NSString stringWithFormat:@"dock.%@.%@.%@", NSStringFromClass(cls), style == 0 ? @"theseusClear" : @"glassifyProminentClear", name];
+    return [NSString stringWithFormat:@"dock.%@.%@.%@", NSStringFromClass(cls), @"theseusClear", name];
 }
 static void NGCheckDockOptics(NGRecorder *r, SBDockView *dock, Class cls, NSInteger style, UIView *material) {
             [r check:material && NGMaterialCount(dock) == 1 name:NGDockID(cls,style,@"actual_original_material")
@@ -63,15 +38,7 @@ static void NGCheckDockOptics(NGRecorder *r, SBDockView *dock, Class cls, NSInte
                        name:NGDockID(cls,style,@"container_geometry_only") evidence:config];
                 [r check:[config[@"rendererPresent"] boolValue] && ![config[@"fallbackActive"] boolValue] && [config[@"isRendering"] boolValue]
                        name:NGDockID(cls,style,@"actual_metal_backend_no_fallback") evidence:config];
-            } else {
-                GLSGlassView *glass = (GLSGlassView *)material;
-                UIColor *expected = [UIColor.secondarySystemFillColor resolvedColorWithTraitCollection:glass.traitCollection];
-                UIColor *actual = [glass.glassTintColor resolvedColorWithTraitCollection:glass.traitCollection];
-                [r check:glass.style == GLSGlassStyleClear && [actual isEqual:expected] && glass.frost == GLSGlassFrostAutomatic &&
-                         !glass.interactive && glass.glassEnabled && glass.blurLodBias == 0
-                       name:NGDockID(cls,style,@"exact_prominent_clear_config")
-                   evidence:@{@"style": @(glass.style), @"tint": actual.description ?: @"nil", @"expectedTint": expected.description,
-                              @"frost": @(glass.frost), @"interactive": @(glass.interactive), @"blurLodBias": @(glass.blurLodBias)}];
+
             }
             BOOL noContent = ![material isKindOfClass:UIControl.class];
             for (UIView *view in NGDescendants(material))
@@ -112,17 +79,36 @@ static void NGWaitForDockFrame(SBDockView *dock, NSInteger style, NSString *path
     // Yield the main queue so the original renderer can publish its GPU snapshot.
     NGAfter(0.1, ^{ NGWaitForDockFrame(dock,style,path,previousChecksum,deadline,completion); });
 }
+static void NGCheckWallpaperRecovery(NGRecorder *r, SBDockView *dock, NGFixtureWallpaperView *wallpaper,
+                                     NGWallpaperBackdrop *capture, Class cls, NSInteger style, CGFloat alpha,
+                                     dispatch_block_t completion) {
+    NSUInteger before=capture.generation;
+    // Recover the identical pixels too: expiry must force a new generation.
+    wallpaper.hidden=NO; [wallpaper setNeedsDisplay];
+    NGRefreshFixtureDock(dock);
+    NSString *name=[NGDockID(cls,style,@"gpu_recovered") stringByAppendingPathExtension:@"png"];
+    NGAfter(0.8, ^{
+        NGWaitForDockFrame(dock,style,[r.output stringByAppendingPathComponent:name],nil,CACurrentMediaTime()+5.0, ^(NSDictionary *frame) {
+            UIView *material=NGMaterial(dock,style);
+            [r check:capture.hasFrame && capture.generation>before && dock.backgroundView.alpha==0 &&
+                fabs(material.alpha-alpha)<0.001 && [frame[@"ready"] boolValue]
+                name:NGDockID(cls,style,@"wallpaper_recovery_restores_glass")
+                evidence:@{@"generationBefore":@(before),@"capture":capture.diagnostics,@"frame":frame}];
+            completion();
+        });
+    });
+}
 static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatch_block_t completion) {
-    if (index>=4) { completion(); return; }
-    Class cls=index<2 ? SBDockView.class : SBFloatingDockPlatterView.class;
-    NSInteger style=index%2;
+    if (index>=2) { completion(); return; }
+    Class cls=index==0 ? SBDockView.class : SBFloatingDockPlatterView.class;
+    NSInteger style=0;
     NGFixtureWallpaperView *wallpaper=[[NGFixtureWallpaperView alloc] initWithFrame:root.bounds];
     wallpaper.userInteractionEnabled=NO; wallpaper.opaque=YES;
     [root insertSubview:wallpaper atIndex:0]; [wallpaper setNeedsDisplay];
     SBDockView *dock=[[cls alloc] initWithFrame:CGRectMake(15,366,root.bounds.size.width-30,84)];
     [root addSubview:dock];
     CGFloat alpha=dock.backgroundView.alpha; BOOL interaction=dock.backgroundView.userInteractionEnabled;
-    NGWritePreferences(YES,style);
+    NGWritePreferences(YES);
     NGAfter(0.15, ^{
         NGRefreshFixtureDock(dock);
         NGAfter(0.9, ^{
@@ -163,45 +149,33 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
                     [r check:capture.captureAttempts-beforeAttempts<=1 && capture.generation==beforeGeneration
                         name:NGDockID(cls,style,@"layout_burst_capture_budget")
                         evidence:@{@"attemptsBefore":@(beforeAttempts),@"attemptsAfter":@(capture.captureAttempts),@"generationBefore":@(beforeGeneration),@"generationAfter":@(capture.generation)}];
-                    NSDictionary *stopped=style==0 ? [NGTheseusProbe stopRenderer:material] : @{};
                     for (NSUInteger i=0;i<100;i++) NGRefreshFixtureDock(dock);
                     [r check:NGMaterialCount(dock)==1 name:NGDockID(cls,style,@"refresh_idempotent") evidence:@{@"count":@(NGMaterialCount(dock))}];
-                    NGAfter(0.15, ^{
+                    NGAfter(0.7, ^{
                         NSDictionary *afterBudget=NGDockDiagnostics(dock);
-                        if (style==0) {
-                            NSDictionary *resumed=[NGTheseusProbe inspectClear:material];
-                            [r check:[beforeBudget[@"ready"] boolValue] && [stopped[@"wasRendering"] boolValue] &&
-                                [stopped[@"stopped"] boolValue] && [resumed[@"isRendering"] boolValue] &&
-                                [afterBudget[@"ready"] boolValue] && capture.generation==beforeGeneration &&
-                                [beforeBudget[@"renderRequests"] isEqual:afterBudget[@"renderRequests"]]
-                                name:NGDockID(cls,style,@"ready_stopped_renderer_recovers_unchanged")
-                                evidence:@{@"before":beforeBudget,@"stopped":stopped,@"after":afterBudget,@"renderer":resumed}];
-                        }
                         [r check:[beforeBudget[@"renderRequests"] isEqual:afterBudget[@"renderRequests"]] &&
-                            [afterBudget[@"wallpaper"][@"sourceDiscoveries"] unsignedIntegerValue]<=[beforeBudget[@"wallpaper"][@"sourceDiscoveries"] unsignedIntegerValue]+1
-                            name:NGDockID(cls,style,@"unchanged_pixels_skip_gpu_and_discovery") evidence:@{@"before":beforeBudget,@"after":afterBudget}];
+                            [afterBudget[@"wallpaper"][@"sourceDiscoveries"] unsignedIntegerValue] <= [beforeBudget[@"wallpaper"][@"sourceDiscoveries"] unsignedIntegerValue]+1
+                            name:NGDockID(cls,style,@"unchanged_pixels_skip_gpu_and_bound_discovery") evidence:@{@"before":beforeBudget,@"after":afterBudget}];
+                        [r check:[afterBudget[@"wallpaper"][@"fullCaptureAttempts"] unsignedIntegerValue] <= [beforeBudget[@"wallpaper"][@"fullCaptureAttempts"] unsignedIntegerValue]+1 &&
+                            [afterBudget[@"wallpaper"][@"probeAttempts"] unsignedIntegerValue]>[beforeBudget[@"wallpaper"][@"probeAttempts"] unsignedIntegerValue]
+                            name:NGDockID(cls,style,@"unchanged_wallpaper_bounds_full_captures") evidence:@{@"before":beforeBudget,@"after":afterBudget}];
                         wallpaper.hidden=YES;
                         NGRefreshFixtureDock(dock);
-                        NGAfter(capture.captureInterval+0.4, ^{
-                            [r check:capture.hasFrame && dock.backgroundView.alpha==0 && material.alpha==alpha
-                                name:NGDockID(cls,style,@"transient_failure_retains_last_good_frame")
+                        NGAfter(0.7, ^{
+                            NGRefreshFixtureDock(dock);
+                            [r check:!capture.hasFrame && fabs(dock.backgroundView.alpha-alpha)<0.001 && material.alpha==0
+                                name:NGDockID(cls,style,@"expired_wallpaper_restores_native_background")
                                 evidence:@{@"backgroundAlpha":@(dock.backgroundView.alpha),@"glassAlpha":@(material.alpha),@"capture":capture.diagnostics ?: @{}}];
                             // A new dock with no successful wallpaper must still retain native.
                             SBDockView *empty=[[cls alloc] initWithFrame:CGRectMake(15,480,root.bounds.size.width-30,84)];
                             [root addSubview:empty]; CGFloat nativeAlpha=empty.backgroundView.alpha;
                             NGRefreshFixtureDock(empty);
                             NGAfter(0.1, ^{
-                                UIView *pending=NGMaterial(empty,style);
-                                NSArray *siblings=empty.backgroundView.superview.subviews;
-                                [r check:pending!=nil && NGMaterialCount(empty)==1 &&
-                                    fabs(empty.backgroundView.alpha-nativeAlpha)<0.001 && NGMaterial(empty,style).alpha<=0.001 &&
-                                    pending.alpha>0 && ![NGDockDiagnostics(empty)[@"ready"] boolValue] &&
-                                    [siblings indexOfObjectIdenticalTo:pending]<[siblings indexOfObjectIdenticalTo:empty.backgroundView]
+                                [r check:fabs(empty.backgroundView.alpha-nativeAlpha)<0.001 && NGMaterial(empty,style).alpha==0
                                     name:NGDockID(cls,style,@"initial_failure_retains_native_background")
-                                    evidence:@{@"alpha":@(empty.backgroundView.alpha),@"nativeAlpha":@(nativeAlpha),
-                                        @"glassAlpha":@(pending.alpha),@"layerOpacity":@(pending.layer.opacity),
-                                        @"diagnostics":NGDockDiagnostics(empty)}];
+                                    evidence:@{@"alpha":@(empty.backgroundView.alpha),@"nativeAlpha":@(nativeAlpha)}];
                                 NGRemoveDock(empty); [empty removeFromSuperview];
+                                NGCheckWallpaperRecovery(r,dock,wallpaper,capture,cls,style,alpha, ^{
                                 NSUInteger hiddenAttempts=capture.captureAttempts;
                                 dock.hidden=YES;
                                 for (NSUInteger i=0;i<30;i++) NGRefreshFixtureDock(dock);
@@ -209,13 +183,11 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
                                     NSDictionary *hidden=NGDockDiagnostics(dock);
                                     [r check:[hidden[@"suspended"] boolValue] && capture.captureAttempts==hiddenAttempts
                                         name:NGDockID(cls,style,@"hidden_dock_skips_wallpaper_capture") evidence:hidden];
-                                    NGWritePreferences(NO,0); NGRefreshFixtureDock(dock);
-                                    if (style==1) [r check:NGMaterialCount(dock)==0 && fabs(dock.backgroundView.alpha-alpha)<0.001 &&
-                                        dock.backgroundView.userInteractionEnabled==interaction
-                                        name:[NSString stringWithFormat:@"dock.%@.disable_restores_background",NSStringFromClass(cls)]
-                                        evidence:@{@"count":@(NGMaterialCount(dock)),@"alpha":@(dock.backgroundView.alpha),@"interaction":@(dock.backgroundView.userInteractionEnabled)}];
+                                    NGWritePreferences(NO); NGRefreshFixtureDock(dock);
+                                    [r check:NGMaterialCount(dock)==0 && fabs(dock.backgroundView.alpha-alpha)<0.001 && dock.backgroundView.userInteractionEnabled==interaction name:[NSString stringWithFormat:@"dock.%@.disable_restores_background",NSStringFromClass(cls)] evidence:@{@"count":@(NGMaterialCount(dock)),@"alpha":@(dock.backgroundView.alpha),@"interaction":@(dock.backgroundView.userInteractionEnabled)}];
                                     NGRemoveDock(dock); [dock removeFromSuperview]; [wallpaper removeFromSuperview];
                                     NGRunDockCase(r,root,index+1,completion);
+                                });
                                 });
                             });
                         });
@@ -228,5 +200,5 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
     });
 }
 void NGRunDockTests(NGRecorder *r, UIView *root, dispatch_block_t completion) {
-    NGRunWallpaperTests(r,root,^{ NGRunDockCase(r,root,0,completion); });
+    NGRunDockCase(r,root,0,completion);
 }

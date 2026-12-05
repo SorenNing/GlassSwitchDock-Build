@@ -2,20 +2,22 @@
 #import <dlfcn.h>
 #import <stdlib.h>
 #import <unistd.h>
-#import "NGResourcePaths.h"
 
 static char kNGResourceAnchor;
 static NSString *const kNGDomain = @"com.ning.glassswitchdock";
 
-NSString *NGInstallPrefix(void) {
+static NSString *NGInstallPrefix(void) {
     Dl_info info = {0};
     if (!dladdr(&kNGResourceAnchor, &info) || !info.dli_fname) return nil;
     char resolved[PATH_MAX] = {0};
     const char *raw = realpath(info.dli_fname, resolved) ?: info.dli_fname;
-    size_t prefixLength=0;
-    if (!NGResourcePrefixLength(raw,&prefixLength)) return nil;
-    // The helper returns UTF-8 bytes, not NSString UTF-16 character indices.
-    return prefixLength ? [[NSString alloc] initWithBytes:raw length:prefixLength encoding:NSUTF8StringEncoding] : @"/";
+    NSString *path = [NSString stringWithUTF8String:raw];
+    for (NSString *suffix in @[@"/Library/MobileSubstrate/DynamicLibraries/GlassSwitchDock.dylib",
+                               @"/usr/lib/TweakInject/GlassSwitchDock.dylib",
+                               @"/Library/PreferenceBundles/GlassSwitchDockPrefs.bundle/GlassSwitchDockPrefs"]) {
+        if ([path hasSuffix:suffix]) return [path substringToIndex:path.length-suffix.length];
+    }
+    return nil;
 }
 
 NSBundle *NGBundleResources(void) {
@@ -29,10 +31,6 @@ NSBundle *NGBundleResources(void) {
     return [NSBundle bundleWithPath:path];
 }
 
-NSBundle *NGBundleGlassify(void) {
-    NSString *path = [NGBundleResources().bundlePath stringByAppendingPathComponent:@"GlassifyShaders.bundle"];
-    return path ? [NSBundle bundleWithPath:path] : nil;
-}
 
 NSArray<NSString *> *NGPreferencePaths(void) {
 #ifdef NG_TESTING
@@ -55,7 +53,7 @@ NSDictionary *NGReadPreferences(void) {
         if (data && (!latest || [date compare:latest] != NSOrderedAscending)) { current = data; latest = date; }
     }
     NSMutableDictionary *result = [current mutableCopy];
-    for (NSString *key in @[@"enabledDock",@"dockStyle"]) {
+    for (NSString *key in @[@"enabledDock"]) {
         if (result[key]) continue;
         id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,(__bridge CFStringRef)kNGDomain));
         if (value) result[key] = value;
@@ -64,7 +62,7 @@ NSDictionary *NGReadPreferences(void) {
 }
 
 BOOL NGStorePreference(NSString *key, id value) {
-    if (![@[@"enabledDock",@"dockStyle"] containsObject:key] || ![value isKindOfClass:NSNumber.class]) return NO;
+    if (![@[@"enabledDock"] containsObject:key] || ![value isKindOfClass:NSNumber.class]) return NO;
     NSMutableDictionary *data = [NGReadPreferences() mutableCopy]; data[key] = value;
     CFPreferencesSetAppValue((__bridge CFStringRef)key,(__bridge CFPropertyListRef)value,(__bridge CFStringRef)kNGDomain);
     BOOL saved = CFPreferencesAppSynchronize((__bridge CFStringRef)kNGDomain);

@@ -5,11 +5,6 @@ NS_ASSUME_NONNULL_BEGIN
 // it never captures the Dock, icons or either glass engine.
 @interface NGWallpaperBackdrop : UIView
 @property(nonatomic,readonly) BOOL hasFrame;
-#ifdef NG_TESTING
-@property(nonatomic,copy,nullable) void (^captureWillPublish)(void);
-#endif
-@property(nonatomic,readonly) NSUInteger sourceEpoch;
-- (void)invalidateSource;
 @property(nonatomic) NSTimeInterval captureInterval;
 @property(nonatomic,readonly) NSUInteger generation;
 @property(nonatomic,readonly) NSUInteger captureAttempts;

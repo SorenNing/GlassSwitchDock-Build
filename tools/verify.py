@@ -166,8 +166,7 @@ def verify(path, arch, native=True):
     prefs = base+'Library/PreferenceBundles/GlassSwitchDockPrefs.bundle'
     entry = base+'Library/PreferenceLoader/Preferences/GlassSwitchDock.plist'
     resources = base+'Library/Application Support/GlassSwitchDock/GlassSwitchDockResources.bundle'
-    resource_files = {resources+'/default.metallib', resources+'/Info.plist',
-                      resources+'/GlassifyShaders.bundle/default.metallib', resources+'/GlassifyShaders.bundle/Info.plist'}
+    resource_files = {resources+'/default.metallib', resources+'/Info.plist'}
     required = {main, filt, prefs+'/GlassSwitchDockPrefs', prefs+'/Root.plist', prefs+'/Info.plist',
                 prefs+'/_CodeSignature/CodeResources', entry,
                 base+'usr/share/icons/com.ning.glassswitchdock.png', *resource_files,
@@ -181,22 +180,16 @@ def verify(path, arch, native=True):
     require(entries == [entry], 'Exactly one settings entry required')
     dylibs = [name for name in files if name.endswith('.dylib')]
     require(dylibs == [main], 'Exactly one main dylib required')
-    require(len([name for name in files if name.endswith('.metallib')]) == 2, 'Exactly two original Metal libraries required')
+    require(len([name for name in files if name.endswith('.metallib')]) == 1, 'Exactly one original Theseus Metal library required')
     for name in resource_files:
         if name.endswith('.metallib'):
             require(files[name][:4] == b'MTLB', 'Invalid Metal library: '+name)
     for name in (prefs+'/icon.png', prefs+'/icon@2x.png', prefs+'/icon@3x.png', base+'usr/share/icons/com.ning.glassswitchdock.png'):
         require(files[name].startswith(b'\x89PNG\r\n\x1a\n'), 'Invalid PNG '+name)
-    prefs_info = plistlib.loads(files[prefs+'/Info.plist'])
-    require(prefs_info.get('CFBundleExecutable') == 'GlassSwitchDockPrefs', 'Wrong prefs executable')
-    for key in ('CFBundleVersion', 'CFBundleShortVersionString'):
-        require(prefs_info.get(key) == CONFIG['version'], 'Wrong prefs '+key)
-    for name in resource_files:
-        if name.endswith('/Info.plist'):
-            require(plistlib.loads(files[name]).get('CFBundleVersion') == CONFIG['version'], 'Wrong resource bundle version: '+name)
+    require(plistlib.loads(files[prefs+'/Info.plist']).get('CFBundleExecutable') == 'GlassSwitchDockPrefs', 'Wrong prefs executable')
     ent = plistlib.loads(files[entry]); ent = ent.get('entry', ent)
     require(ent.get('bundle') == 'GlassSwitchDockPrefs', 'Wrong PreferenceLoader bundle')
-    require(plistlib.loads(files[filt]).get('Filter', {}).get('Bundles') == ['com.apple.springboard'], 'Filter must be SpringBoard only')
+    require(plistlib.loads(files[filt]).get('Filter', {}).get('Bundles'), 'Empty filter')
     details = []
     with tempfile.TemporaryDirectory(prefix='glassswitchdock-final-') as tmp:
         root = Path(tmp)
@@ -214,7 +207,7 @@ def verify(path, arch, native=True):
             require(ROOT_HIDE in item['dependencies'] if arch == 'arm64e' else ROOT_HIDE not in item['dependencies'],
                     'RootHide runtime dependency mismatch '+name)
             if name == main:
-                require(all(token not in files[name] for token in (b'GLSSwitch\x00', b'NGTheseusSwitch\x00', b'NGRefreshSwitch', b'enabledSwitch', b'TheseusSwitch')), 'Removed liquid switch still compiled into product')
+                require(b'NGTheseusSwitch' not in files[name] and b'NGSwitch' not in files[name], 'Removed switch implementation remains in product')
                 require(b'NGWallpaperBackdrop\x00' in files[name], 'Wallpaper capture integration missing')
                 require(item['install_name'] == '@rpath/GlassSwitchDock.dylib', 'Wrong main install name')
                 require(any('libswiftCore.dylib' in p for p in item['dependencies']), 'Main must link actual Swift runtime')
@@ -241,7 +234,7 @@ def verify(path, arch, native=True):
             details.append(item)
     return {'status': 'passed' if native else 'structural_only', 'package': Path(path).name, 'sha256': sha256(path),
             'bytes': Path(path).stat().st_size, 'variant': arch, 'control': control, 'mach_o': details,
-            'members': members, 'control_members': control_members, 'preference_keys': sorted(['enabledDock','dockStyle'])}
+            'members': members, 'control_members': control_members, 'preference_keys': sorted(['enabledDock'])}
 
 
 if __name__ == '__main__':

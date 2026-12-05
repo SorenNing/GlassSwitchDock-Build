@@ -26,7 +26,7 @@ def main():
     parser.add_argument('--app', type=Path, default=ROOT/'build/simulator/GlassSwitchDockHarness.app')
     parser.add_argument('--device', default='booted', help='Booted simulator or explicit UDID (no physical devices)')
     parser.add_argument('--output', type=Path, default=ROOT/'evidence/native-regression')
-    parser.add_argument('--timeout', type=float, default=240)
+    parser.add_argument('--timeout', type=float, default=120)
     args = parser.parse_args()
     if platform.system() != 'Darwin' or not shutil.which('xcrun'):
         parser.error('Native execution requires local macOS + full Xcode + iOS Simulator. No native tests executed.')
@@ -37,7 +37,7 @@ def main():
     bundle_id = info['CFBundleIdentifier']
     if bundle_id != 'com.minis.GlassSwitchDockHarness': parser.error('Refusing to replace a non-harness app')
     if args.timeout <= 0 or args.timeout > 600: parser.error('--timeout must be in (0, 600]')
-    for bundle in (app/'GlassSwitchDockResources.bundle', app/'GlassSwitchDockResources.bundle/GlassifyShaders.bundle'):
+    for bundle in (app/'GlassSwitchDockResources.bundle',):
         if not (bundle/'default.metallib').is_file(): parser.error(f'Missing original compiled shader resource: {bundle}')
     available = json.loads(command(['xcrun','simctl','list','devices','available','--json']).stdout)
     devices = [d for group in available['devices'].values() for d in group if d.get('isAvailable', True)]
@@ -74,8 +74,6 @@ def main():
     deadline = time.monotonic()+args.timeout
     while not stale.is_file():
         if time.monotonic() >= deadline:
-            for partial in sandbox_output.iterdir():
-                if partial.is_file(): shutil.copy2(partial,output/partial.name)
             (output/'runner-error.json').write_text(json.dumps({'status':'failed','reason':'timeout or crash before report', 'nativeExecuted':True,'timeoutSeconds':args.timeout},indent=2)+'\n')
             command(['xcrun','simctl','io',device,'screenshot',output/'timeout-screen.png'],check=False)
             command(['xcrun','simctl','terminate',device,bundle_id],check=False)

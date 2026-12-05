@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = json.loads((ROOT / 'packaging/config.json').read_text())
-KEYS = {'enabledDock', 'dockStyle'}
+KEYS = {'enabledDock'}
 PREF_NAME = re.compile(r'PrefsController|PreferencesController|RootListController', re.I)
 LEGACY = re.compile(r'DNToggleView|daynight|\bsun\b|\bmoon\b', re.I)
 
@@ -23,10 +23,8 @@ def rel(path):
 
 def discover():
     theseus = ROOT / 'Vendor/Theseus'
-    glassify = ROOT / 'Vendor/Glassify'
     swift = sorted(theseus.rglob('*.swift'))
-    swift = [p for p in swift if 'Sources' in p.parts and 'Tests' not in p.parts and p.name not in ('TheseusSwitch.swift', 'TheseusSlider.swift')]
-    gsrc = glassify / 'Sources/Glassify'
+    swift = [p for p in swift if 'Sources' in p.parts and 'Tests' not in p.parts and p.name != 'TheseusSwitch.swift']
     explicit = ROOT / 'packaging/sources.json'
     opts = json.loads(explicit.read_text()) if explicit.exists() else {}
     prefs = sorted(set([*ROOT.glob('prefs/*.m'), *ROOT.glob('prefs/*.mm'),
@@ -43,12 +41,8 @@ def discover():
         'vendor_swift': swift,
         'swift': swift + [ROOT / 'src/TheseusBridge.swift', ROOT / 'src/TheseusBundle.swift'],
         'core': core,
-        'cpp': sorted((gsrc / 'Core').rglob('*.cpp')),
-        'platform': sorted(p for p in (gsrc / 'Platform').rglob('*.mm') if p.name != 'GLSSwitch.mm'),
         'prefs': sorted(prefs),
         'theseus_metal': sorted(theseus.glob('Sources/**/*.metal')),
-        'glassify_metal': sorted(gsrc.glob('Shaders/**/*.metal')),
-        'gsrc': gsrc,
     }
 
 
@@ -71,7 +65,7 @@ def vendor_manifest():
         if '..' in Path(path).parts or Path(path).is_absolute():
             raise ValueError('Unsafe manifest path: ' + path)
         hashes[path] = digest.lower()
-    actual = {rel(p) for name in ('Theseus', 'Glassify')
+    actual = {rel(p) for name in ('Theseus',)
               for p in (ROOT / 'Vendor' / name).rglob('*')
               if p.is_file() and p.name not in ('.DS_Store', 'UPSTREAM.json')}
     # Parent-generated provenance metadata is not an original upstream source.
@@ -95,16 +89,13 @@ def specifiers(path):
     doc = plistlib.loads(Path(path).read_bytes())
     values = doc if isinstance(doc, list) else doc.get('items', doc.get('PreferenceSpecifiers', []))
     specs = [v for v in values if isinstance(v, dict) and v.get('key')]
-    if len(specs) != 2 or {v['key'] for v in specs} != KEYS:
-        raise ValueError('Root.plist must have exactly two persisted keys: ' + ', '.join(sorted(KEYS)))
+    if len(specs) != 1 or {v['key'] for v in specs} != KEYS:
+        raise ValueError('Root.plist must have exactly three persisted keys: ' + ', '.join(sorted(KEYS)))
     for v in specs:
         key = v['key']
         if v.get('defaults') != CONFIG['package']:
             raise ValueError('Wrong preferences domain for ' + key)
-        if key == 'dockStyle':
-            if v.get('validValues', v.get('values')) != [0, 1] or v.get('cell') not in ('PSSegmentCell', 'PSLinkListCell'):
-                raise ValueError('Style specifier must enumerate 0/1: ' + key)
-        elif v.get('cell') != 'PSSwitchCell':
+        if v.get('cell') != 'PSSwitchCell':
             raise ValueError('Enabled specifier must be PSSwitchCell: ' + key)
     return sorted(KEYS)
 
@@ -112,13 +103,13 @@ def specifiers(path):
 def check():
     sources = discover()
     counts = {k: len(v) for k, v in sources.items() if isinstance(v, list)}
-    if counts['vendor_swift'] != 31 or counts['swift'] != 33:
-        raise ValueError('Expected 31 original Dock dependencies + 2 bridge Swift sources: ' + str(counts))
-    if counts['cpp'] != 4 or counts['platform'] == 0 or counts['core'] == 0 or counts['prefs'] == 0:
-        raise ValueError('Missing actual Glassify/runtime/preferences sources: ' + str(counts))
-    if counts['theseus_metal'] != 1 or counts['glassify_metal'] == 0:
-        raise ValueError('Missing original Metal sources: ' + str(counts))
-    for p in sources['swift'] + sources['core'] + sources['cpp'] + sources['platform'] + sources['prefs']:
+    if counts['vendor_swift'] != 32 or counts['swift'] != 34:
+        raise ValueError('Expected 32 Dock vendor + 2 bridge Swift sources: ' + str(counts))
+    if counts['core'] == 0 or counts['prefs'] == 0:
+        raise ValueError('Missing Dock runtime/preferences sources: ' + str(counts))
+    if counts['theseus_metal'] != 1:
+        raise ValueError('Missing original Theseus Metal source: ' + str(counts))
+    for p in sources['swift'] + sources['core'] + sources['prefs']:
         if not p.is_file():
             raise ValueError('Missing source: ' + rel(p))
     for p in list(ROOT.glob('src/*')) + list(ROOT.glob('prefs/*')):
@@ -130,8 +121,8 @@ def check():
         if not p.is_file():
             raise ValueError('Missing parent interface: ' + rel(p))
     accessor = (ROOT / 'src/resource_bundle_accessor.h').read_text()
-    if 'SWIFTPM_MODULE_BUNDLE' not in accessor or 'NGBundleGlassify' not in accessor:
-        raise ValueError('Glassify resource accessor must select NGBundleGlassify')
+    if 'SWIFTPM_MODULE_BUNDLE' not in accessor or 'NGBundleResources' not in accessor:
+        raise ValueError('Theseus resource accessor must select NGBundleResources')
     bridge = (ROOT / 'src/Bridge.h').read_text()
     if 'NGBundleResources' not in bridge:
         raise ValueError('Swift bridging header must declare NGBundleResources')

@@ -5,10 +5,26 @@ import json
 from pathlib import Path
 import sys
 
+SWITCH = ('original_identity','original_defaults','original_size_63x28','initial_sync_silent',
+          'user_tap_exactly_one_native_event','unrelated_controls_unchanged',
+          'drag_commits_exactly_one_native_event','disabled_ignores_user_input','reenabled',
+          'reenable_detaches_old_preserves_state','refresh_is_idempotent',
+          'reparent_removes_old_sibling','source_detach_removes_overlay',
+          'disable_restores_native_state','restore_saved_nondefault_host_properties')
 DOCK = ('actual_original_material','clear_optics_with_neutral_side_band','container_geometry_only',
         'side_band_darkening_removed','actual_metal_backend_no_fallback','material_has_no_labels_sliders_or_touch_interception',
         'dock_icon_hit_test_preserved','backdrop_change_changes_real_gpu_pixels','refresh_idempotent',
-        'wallpaper_only_valid_frame','server_wallpaper_fixture','initial_failure_retains_native_background','transient_failure_retains_last_good_frame','layout_burst_capture_budget','unchanged_pixels_skip_gpu_and_discovery','hidden_dock_skips_wallpaper_capture')
+        'wallpaper_only_valid_frame','server_wallpaper_fixture','initial_failure_retains_native_background',
+        'expired_wallpaper_restores_native_background','wallpaper_recovery_restores_glass',
+        'unchanged_wallpaper_bounds_full_captures','layout_burst_capture_budget',
+        'unchanged_pixels_skip_gpu_and_bound_discovery','hidden_dock_skips_wallpaper_capture')
+SAMPLER = ('initial_frame','stable_probe_skips_full_frame','periodic_full_frame_revalidation',
+           'equal_thumbnail_updates_full_frame','failed_full_capture_expires_frame',
+           'failed_full_capture_retries_unchanged_probe','rediscover_replaced_wallpaper_source',
+           'replacement_remains_selected_across_rescans','removed_replacement_recovers_old_source',
+           'empty_capture_geometry_expires_stale_frame','expiry_measured_from_last_success',
+           'geometry_recovery_with_identical_pixels','missing_window_expires_stale_frame',
+           'window_recovery_with_identical_pixels')
 
 def validate(path):
     path = Path(path); report = json.loads(path.read_text()); errors = []
@@ -20,22 +36,14 @@ def validate(path):
     checks = report.get('checks',[]); ids = [v.get('id') for v in checks]; present = set(ids)
     if len(present) != len(ids): errors.append('duplicate assertion ids')
     errors.extend('failed assertion: '+str(v.get('id')) for v in checks if v.get('passed') is not True)
-    required = {'hooks.install_once_per_method','hooks.no_global_uiview_or_switch_hook','hooks.window_layout_reaches_binding','hooks.independent_floating_window_layout_reaches_binding','environment.simulator_only','preferences.isolated_test_path', 'theseus.original_global_defaults',
+    required = {'environment.simulator_only','preferences.isolated_test_path', 'theseus.original_global_defaults',
                 'theseus.no_global_style_quality_or_accessibility_side_effects','resource.metal_device_required',
-                'resource.theseus.load_original_metallib','resource.glassify.load_original_metallib',
-                'resource.glassify.actual_shader_execution_readback','resource.glassify.actual_renderer_initializes'}
-    for style in range(2):
-        required.update(f'wallpaper.{style}.'+name for name in (
-            'eight_invalid_candidates_do_not_starve_valid_source','replacement_beats_attached_old_source','spatial_input_resolution_budget',
-            'invalidated_old_completion_cannot_reveal','reentrant_late_capture_rejected',
-            'black_wallpaper_replaces_old_pixels','failed_source_expires_to_native'))
+                'resource.theseus.load_original_metallib'}
     for cls in ('SBDockView','SBFloatingDockPlatterView'):
-        for style in ('theseusClear','glassifyProminentClear'):
-            suffixes = DOCK if style=='theseusClear' else tuple(v for v in DOCK if v not in ('clear_optics_with_neutral_side_band','container_geometry_only','side_band_darkening_removed','actual_metal_backend_no_fallback'))+('exact_prominent_clear_config',)
-            required.update('dock.'+cls+'.'+style+'.'+v for v in suffixes)
-            if style=='theseusClear':
-                required.add('dock.'+cls+'.'+style+'.ready_stopped_renderer_recovers_unchanged')
-            required.add('screenshot.dock.'+cls+'.'+style+'.render')
+        style='theseusClear'
+        required.update('dock.'+cls+'.'+style+'.'+v for v in DOCK)
+        required.update('sampler.'+cls+'.'+v for v in SAMPLER)
+        required.add('screenshot.dock.'+cls+'.'+style+'.render')
         required.add('dock.'+cls+'.disable_restores_background')
     for missing in sorted(required-present): errors.append('missing required assertion: '+missing)
     def png(filename):

@@ -19,7 +19,7 @@
     if (!output.length) output = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"NGRegression"];
     NGRecorder *r = [[NGRecorder alloc] initWithOutput:output];
     NSString *domain = NSProcessInfo.processInfo.environment[@"NG_TEST_PREFS_DOMAIN"] ?: @"com.ning.glassswitchdock";
-    NSArray *keys = @[@"enabledDock",@"dockStyle"];
+    NSArray *keys = @[@"enabledDock"];
     NSMutableDictionary *saved = [NSMutableDictionary dictionary], *files = [NSMutableDictionary dictionary];
     for (NSString *key in keys) saved[key] = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,(__bridge CFStringRef)domain)) ?: NSNull.null;
     for (NSString *path in NGPreferencePaths()) files[path] = [NSData dataWithContentsOfFile:path] ?: (id)NSNull.null;
@@ -46,7 +46,9 @@
             [settings[@"respectsReduceTransparency"] boolValue] name:@"theseus.original_global_defaults" evidence:settings];
         NGRunResourceTests(r);
         // Return to the main queue between phases so Metal completion blocks execute.
-        dispatch_async(dispatch_get_main_queue(), ^{ NGRunHookTests(r,root,^{ NGRunDockTests(r,root,finish); }); });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NGRunDockTests(r,root, ^{ NGRunWallpaperEdgeTests(r,root,finish); });
+        });
     } @catch (NSException *error) {
         [r check:NO name:@"uncaught_exception" evidence:@{@"name":error.name,@"reason":error.reason ?: @"unknown"}];
         finish();

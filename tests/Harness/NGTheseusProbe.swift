@@ -44,7 +44,7 @@ final class NGTheseusProbe: NSObject {
                                    "mismatches": mismatches, "actual": actual, "expected": reference,
                                    "isRendering": glass.isRendering,
                                    "captureMethod": String(describing: glass.configuration.captureMethod),
-                                   "captureBackendExpected": String(describing: CaptureMethod.layerRendering),
+                                   "captureBackendExpected": String(describing: TheseusCapability.isDeviceSupported ? CaptureMethod.layerRendering : CaptureMethod.surfaceBased),
                                    "cornerRadius": glass.configuration.shape.cornerRadius,
                                    "continuousCapsule": glass.configuration.shape.continuousCapsule,
                                    "snapshotReady": glass.captureSnapshot != nil,
@@ -59,14 +59,6 @@ final class NGTheseusProbe: NSObject {
             hierarchy = mirror.superclassMirror
         }
         return fields as NSDictionary
-    }
-
-    // Simulate vendor lifecycle stopping a ready renderer without changing inputs.
-    @objc static func stopRenderer(_ view: UIView) -> NSDictionary {
-        guard let glass = view as? TheseusView else { return ["stopped": false] }
-        let wasRendering = glass.isRendering
-        glass.pauseRendering()
-        return ["wasRendering": wasRendering, "stopped": !glass.isRendering]
     }
 
     @objc static func snapshot(_ view: UIView, path: String) -> NSDictionary {

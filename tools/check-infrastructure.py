@@ -44,7 +44,7 @@ def tests():
         root = Path(tmp); stage = root/'stage'; (stage/'DEBIAN').mkdir(parents=True)
         (stage/'DEBIAN/control').write_text('Package: example\nVersion: 1\nArchitecture: all\n')
         (stage/'DEBIAN/postinst').write_text('#!/bin/sh\nexit 0\n'); (stage/'DEBIAN/postinst').chmod(0o755)
-        payload = stage/'var/jb/Library/Application Support/GlassSwitchDock/GlassSwitchDockResources.bundle/GlassifyShaders.bundle'
+        payload = stage/'var/jb/Library/Application Support/GlassSwitchDock/GlassSwitchDockResources.bundle/SingleTheseusBundle'
         payload.mkdir(parents=True)
         (payload/'default.metallib').write_bytes(b'MTLB-fixture')
         p1,p2 = root/'one.deb',root/'two.deb'
@@ -52,7 +52,7 @@ def tests():
         assert a['sha256'] == b['sha256']
         ar = ar_read(p1)
         files, meta = tar_read(ar['data.tar.gz'])
-        assert len(files) == 1 and next(iter(files)).endswith('GlassifyShaders.bundle/default.metallib')
+        assert len(files) == 1 and next(iter(files)).endswith('default.metallib')
         ctl, _ = tar_read(ar['control.tar.gz'])
         assert set(ctl) == {'control','postinst','md5sums'}
         passed += ['deterministic ar/gzip/USTAR bytes', 'long nested resource path USTAR prefix', 'control md5sums coverage']

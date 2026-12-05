@@ -2,9 +2,7 @@ import UIKit
 
 @objc(NGClearDockView)
 final class NGClearDockView: TheseusView {
-    @objc var onReady: (() -> Void)? {
-        didSet { onPresent = onReady }
-    }
+    @objc var onReady: (() -> Void)?
     private var lastRadius: CGFloat = -1
     private var lastSize: CGSize = .zero
     private var active = false
@@ -23,6 +21,7 @@ final class NGClearDockView: TheseusView {
         #endif
         continuousUpdate = false
         isOpaque = false
+        onPresent = { [weak self] in self?.onReady?() }
     }
     required init?(coder: NSCoder) { return nil }
 
@@ -38,7 +37,7 @@ final class NGClearDockView: TheseusView {
             // bias, which otherwise draws a fine dark contour at the side tips.
             // All vendor presets, switches, refraction and face colours stay intact.
             config.glassRim?.bandBias = 0
-            config.captureMethod = .layerRendering
+            config.captureMethod = TheseusCapability.isDeviceSupported ? .layerRendering : .surfaceBased
             config.shape.cornerRadius = min(max(radius, 0.01), min(bounds.width, bounds.height) / 2)
             // Clear has no external drop shadow. The Dock uses the system's
             // exact bounds; no padded drawable is compressed into those bounds.
@@ -54,22 +53,14 @@ final class NGClearDockView: TheseusView {
     @objc(invalidateBackdrop) func invalidateBackdrop() { invalidateBackground() }
     @objc(setRenderingActive:) func setRenderingActive(_ value: Bool) {
         if active == value && (value ? isRendering : !isRendering) { return }
-        let recovering = value && active && !isRendering
         active = value
         if value && window != nil {
             if !isRendering { resumeRendering() }
         } else if isRendering { pauseRendering() }
-        // Only phase bits, never device names, image content or object dumps.
-        var flags: UInt = 0
-        if value { flags |= 1 }
-        if window != nil { flags |= 2 }
-        if isRendering { flags |= 4 }
-        if TheseusSettings.shared.shouldUseFallback { flags |= 8 }
-        if recovering { flags |= 16 }
-        NGDockLogStage(.bridgeState, nil, 0, flags)
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         setRenderingActive(active)
+        if window != nil, metalLayer == nil { onReady?() }
     }
 }

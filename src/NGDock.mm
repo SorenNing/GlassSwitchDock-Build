@@ -1,28 +1,12 @@
 #import "Bridge.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import <Glassify/GLSGlassView.h>
-#import <Metal/Metal.h>
 #import "NGWallpaperBackdrop.h"
-#import "GLSRenderer.h"
-#import "NGDockLifecycle.h"
-#import "NGWallpaperPolicy.h"
-#import "NGDockPresentationPolicy.h"
-
-// The exact Objective-C accessors from the original GLSGlassSurface header.
-@protocol NGDockSurface <NSObject>
-@property(nonatomic) BOOL keepsOutput;
-@property(nonatomic) BOOL hidden;
-@property(nonatomic,readonly) id<MTLTexture> outputTexture;
-@end
-@interface GLSGlassView (NGDockCapture)
-- (id<NGDockSurface>)gls_surface;
-@end
 
 static char kNGDockBindingKey;
 static NSHashTable<UIView *> *NGSeenDocks(void) {
     static NSHashTable *seen; static dispatch_once_t once;
-    dispatch_once(&once, ^{ seen = [NSHashTable weakObjectsHashTable]; NGDockObserveLifecycle(); }); return seen;
+    dispatch_once(&once, ^{ seen = [NSHashTable weakObjectsHashTable]; }); return seen;
 }
 
 static UIView *NGDockBackground(UIView *dock) {
@@ -34,7 +18,7 @@ static UIView *NGDockBackground(UIView *dock) {
             if ([object isKindOfClass:UIView.class] && object != dock) return object;
         }
     }
-    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView", @"_platterView"]) {
+    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView"]) {
         Ivar ivar = class_getInstanceVariable(dock.class,name.UTF8String);
         if (ivar && ivar_getTypeEncoding(ivar)[0] == '@') {
             id object = object_getIvar(dock,ivar);
@@ -51,19 +35,15 @@ static UIView *NGDockBackground(UIView *dock) {
 @property(nonatomic,strong) NGWallpaperBackdrop *wallpaper;
 @property(nonatomic) CGFloat radius;
 @property(nonatomic) CGFloat backgroundAlpha;
-@property(nonatomic) NSInteger style;
 @property(nonatomic) BOOL ready;
 @property(nonatomic) BOOL updating;
 @property(nonatomic) BOOL queued;
 @property(nonatomic) BOOL dirty;
 @property(nonatomic) BOOL suspended;
-@property(nonatomic) NSUInteger sourceEpoch;
-@property(nonatomic) NSUInteger presentationToken;
 @property(nonatomic) NSUInteger renderedGeneration;
 @property(nonatomic) NSUInteger renderRequests;
 @property(nonatomic) NSUInteger idlePolls;
 @property(nonatomic) NSUInteger lastPollAttempts;
-@property(nonatomic) BOOL waitingForGlassifyFrame;
 @property(nonatomic,strong) UITraitCollection *lastTraits;
 @property(nonatomic,strong) NSTimer *timer;
 @end
@@ -71,25 +51,13 @@ static UIView *NGDockBackground(UIView *dock) {
 - (void)dealloc { [_timer invalidate]; }
 @end
 
-static void NGDockReport(NGDockBinding *binding, NGDockStage stage) {
-    NGDockLogStage(stage,binding.dock.class,binding.style,
-        (binding.ready ? 1u : 0u)|(binding.wallpaper.hasFrame ? 2u : 0u)|(binding.suspended ? 4u : 0u));
-}
-
 static void NGDockRestore(NGDockBinding *binding) {
     if (!binding) return;
-    binding.presentationToken++; binding.ready=NO;
-    [binding.wallpaper invalidateSource];
     [binding.timer invalidate]; binding.timer = nil;
-    if (binding.style==0) [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
+    [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
     [binding.glass removeFromSuperview];
     [binding.wallpaper removeFromSuperview];
-    [UIView performWithoutAnimation:^{
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        binding.background.alpha = binding.backgroundAlpha;
-        [CATransaction commit];
-    }];
-    NGDockReport(binding,NGDockStageRestored);
+    binding.background.alpha = binding.backgroundAlpha;
 }
 
 void NGRemoveDock(UIView *dock) {
@@ -100,7 +68,7 @@ void NGRemoveDock(UIView *dock) {
 
 static BOOL NGDockVisible(NGDockBinding *binding) {
     UIView *dock=binding.dock;
-    if (gNGDockLocked || !dock.window || binding.background.hidden || dock.window.hidden) return NO;
+    if (!dock.window || binding.background.hidden || dock.window.hidden) return NO;
     for (UIView *v=dock;v;v=v.superview) {
         CALayer *shown=v.layer.presentationLayer ?: v.layer;
         if (v.hidden || shown.opacity<=0.01) return NO;
@@ -113,27 +81,18 @@ static void NGDockSetVisibility(NGDockBinding *binding, BOOL ready) {
     [UIView performWithoutAnimation:^{
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         CGFloat nativeAlpha=ready ? 0 : binding.backgroundAlpha;
-        CGFloat glassAlpha=ready ? binding.backgroundAlpha : NGDockPendingAlpha();
-        if (binding.background.superview && binding.background.superview==binding.glass.superview) {
-            NSArray *siblings=binding.background.superview.subviews;
-            NSUInteger nativeIndex=[siblings indexOfObjectIdenticalTo:binding.background];
-            NSUInteger glassIndex=[siblings indexOfObjectIdenticalTo:binding.glass];
-            if (ready && glassIndex<nativeIndex) [binding.background.superview insertSubview:binding.glass aboveSubview:binding.background];
-            else if (!ready && glassIndex>nativeIndex) [binding.background.superview insertSubview:binding.glass belowSubview:binding.background];
-        }
+        CGFloat glassAlpha=ready ? binding.backgroundAlpha : 0;
         if (binding.background.alpha!=nativeAlpha) binding.background.alpha=nativeAlpha;
         if (binding.glass.alpha!=glassAlpha) binding.glass.alpha=glassAlpha;
         [CATransaction commit];
     }];
 }
 
-static void NGDockMarkReady(NGDockBinding *binding, NSUInteger token) {
-    if (!binding || !NGDockFrameCurrent(token,binding.presentationToken,binding.sourceEpoch,binding.wallpaper.sourceEpoch,binding.wallpaper.hasFrame) ||
-        !NGDockVisible(binding) || !NGDockEnabled() || binding.style!=NGDockStyle()) return;
+static void NGDockMarkReady(NGDockBinding *binding) {
+    if (!binding || !binding.wallpaper.hasFrame || !NGDockVisible(binding) || !NGDockEnabled()) return;
     if (objc_getAssociatedObject(binding.dock,&kNGDockBindingKey)!=binding) return;
     binding.ready=YES;
     NGDockSetVisibility(binding,YES);
-    NGDockReport(binding,NGDockStageGPUReady);
 }
 
 static void NGDockUpdateBackdrop(NGDockBinding *binding, BOOL force) {
@@ -142,110 +101,33 @@ static void NGDockUpdateBackdrop(NGDockBinding *binding, BOOL force) {
     @try {
         if (!NGDockVisible(binding)) {
             if (!binding.suspended) {
-                binding.suspended=YES; binding.ready=NO; binding.presentationToken++;
-                NGDockReport(binding,NGDockStageSuspended);
-                binding.waitingForGlassifyFrame=NO;
-                [binding.wallpaper invalidateSource]; NGDockSetVisibility(binding,NO);
-                if (binding.style==0) [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-                else [((GLSGlassView *)binding.glass) gls_surface].hidden=YES;
+                binding.suspended=YES;
+                [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
             }
             return;
         }
         if (binding.suspended) { binding.suspended=NO; binding.dirty=YES; binding.idlePolls=0; binding.wallpaper.captureInterval=0.25; }
         if (![binding.wallpaper updateForDock:binding.dock background:binding.background force:force]) {
-            NGDockReport(binding,NGDockStageSourcePending);
-            binding.ready=NO; binding.dirty=YES; binding.presentationToken++;
-            binding.waitingForGlassifyFrame=NO;
-            NGDockSetVisibility(binding,NO);
-            if (binding.style==0) [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-            else [((GLSGlassView *)binding.glass) gls_surface].hidden=YES;
+            if (!binding.wallpaper.hasFrame) {
+                binding.ready=NO;
+                [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
+                NGDockSetVisibility(binding,NO);
+            }
             return;
-        }
-        NGDockReport(binding,NGDockStageSourceReady);
-        if (binding.sourceEpoch!=binding.wallpaper.sourceEpoch) {
-            binding.sourceEpoch=binding.wallpaper.sourceEpoch;
-            binding.ready=NO; binding.dirty=YES; binding.presentationToken++;
-            binding.waitingForGlassifyFrame=NO;
-            NGDockSetVisibility(binding,NO);
         }
         NSUInteger generation=binding.wallpaper.generation;
         BOOL changed=generation!=binding.renderedGeneration;
         BOOL geometryChanged=binding.dirty;
-        // SpringBoard lifecycle delivery can stop the vendor renderer without
-        // changing wallpaper bytes. Recover it BEFORE the unchanged-frame gate;
-        // a ready binding otherwise remains permanently stopped.
-        if (binding.style==0) [(id<NGGlassComponent>)binding.glass setRenderingActive:YES];
-        if (!NGDockNeedsRender(changed,geometryChanged,binding.ready,binding.waitingForGlassifyFrame)) {
-            NSUInteger attempts=binding.wallpaper.captureAttempts;
-            if (attempts!=binding.lastPollAttempts) {
-                binding.lastPollAttempts=attempts; binding.idlePolls++;
-                binding.wallpaper.captureInterval=binding.idlePolls>=8 ? 1.0 : binding.idlePolls>=4 ? 0.5 : 0.25;
-            }
-            return;
-        }
+        if (!changed && !geometryChanged) return;
         binding.idlePolls=0; binding.wallpaper.captureInterval=0.25;
         binding.renderedGeneration=generation; binding.lastPollAttempts=binding.wallpaper.captureAttempts;
         binding.dirty=NO; binding.renderRequests++;
-        NSUInteger token=binding.presentationToken;
-        if (!binding.ready) NGDockReport(binding,NGDockStageGPUWaiting);
-        if (binding.style==0) {
+        {
             id<NGGlassComponent> component=(id)binding.glass;
-            __weak NGDockBinding *weak=binding;
-            [component setOnReady:^{ NGDockMarkReady(weak,token); }];
             if (geometryChanged) [component configureWithRadius:binding.radius source:binding.wallpaper excluded:@[]];
-            [binding.glass layoutIfNeeded];
             [component setRenderingActive:YES];
             [component invalidateBackdrop];
-        } else {
-            GLSGlassView *glass=(id)binding.glass;
-            [glass gls_surface].hidden=NO;
-            if (glass.cornerRadius!=binding.radius) glass.cornerRadius=binding.radius;
-            if (glass.backdropSourceView!=binding.wallpaper) glass.backdropSourceView=binding.wallpaper;
-            [glass setNeedsBackdropUpdate];
-            if (!binding.ready && !binding.waitingForGlassifyFrame) {
-                [glass gls_surface].keepsOutput=YES;
-                [glass layoutIfNeeded];
-                binding.waitingForGlassifyFrame=YES;
-                // setNeedsGlassRender enqueues the draw on this same main queue.
-                // Enqueue the fence after that draw, without blocking the UI.
-                __weak NGDockBinding *weak=binding;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    NGDockBinding *b=weak;
-                    if (!b || token!=b.presentationToken || objc_getAssociatedObject(b.dock,&kNGDockBindingKey)!=b) return;
-                    id<MTLTexture> texture=[((GLSGlassView *)b.glass) gls_surface].outputTexture;
-                    id<MTLCommandBuffer> fence=[[GLSRenderer shared].queue commandBuffer];
-                    id<MTLBuffer> proof=texture ? [texture.device newBufferWithLength:256 options:MTLResourceStorageModeShared] : nil;
-                    id<MTLBlitCommandEncoder> blit=fence && proof ? [fence blitCommandEncoder] : nil;
-                    if (!texture || !texture.width || !texture.height || !blit) {
-                        [blit endEncoding];
-                        b.waitingForGlassifyFrame=NO; b.dirty=YES; return;
-                    }
-                    // Read one centre pixel once, not a frame-sized recurring copy.
-                    // Texture allocation alone does not prove a draw succeeded.
-                    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0
-                        sourceOrigin:MTLOriginMake(texture.width/2,texture.height/2,0)
-                        sourceSize:MTLSizeMake(1,1,1) toBuffer:proof destinationOffset:0
-                        destinationBytesPerRow:256 destinationBytesPerImage:256];
-                    [blit endEncoding];
-                    [fence addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            NGDockBinding *current=weak;
-                            if (!current || token!=current.presentationToken || objc_getAssociatedObject(current.dock,&kNGDockBindingKey)!=current) return;
-                            current.waitingForGlassifyFrame=NO;
-                            const uint8_t *pixel=(const uint8_t *)proof.contents;
-                            if (completed.status==MTLCommandBufferStatusCompleted && pixel && pixel[3]>=200) {
-                                NGDockMarkReady(current,token);
-#ifndef NG_TESTING
-                                // The retained texture was only needed as first-
-                                // frame proof. Stop copying every later drawable.
-                                if (current.ready) [((GLSGlassView *)current.glass) gls_surface].keepsOutput=NO;
-#endif
-                            } else current.dirty=YES;
-                        });
-                    }];
-                    [fence commit];
-                });
-            }
+
         }
     } @finally { binding.updating=NO; }
 }
@@ -259,12 +141,12 @@ static void NGDockArmPoll(NGDockBinding *binding) {
         if (!b) return;
         b.timer=nil;
         if (!b.dock.window || objc_getAssociatedObject(b.dock,&kNGDockBindingKey)!=b) return;
-        if (!NGDockEnabled() || b.style!=NGDockStyle()) { NGRefreshDock(b.dock); return; }
-        @autoreleasepool { NGDockUpdateBackdrop(b,NO); }
+        if (!NGDockEnabled()) { NGRefreshDock(b.dock); return; }
+        NGDockUpdateBackdrop(b,NO);
         NGDockArmPoll(b);
     }];
-    binding.timer.tolerance=interval*0.15;
-    [NSRunLoop.mainRunLoop addTimer:binding.timer forMode:NSDefaultRunLoopMode];
+    binding.timer.tolerance=interval*0.05;
+    [NSRunLoop.mainRunLoop addTimer:binding.timer forMode:NSRunLoopCommonModes];
 }
 
 static void NGDockSchedule(NGDockBinding *binding) {
@@ -275,7 +157,7 @@ static void NGDockSchedule(NGDockBinding *binding) {
         NGDockBinding *b=weak;
         if (!b || objc_getAssociatedObject(b.dock,&kNGDockBindingKey)!=b) return;
         b.queued=NO;
-        @autoreleasepool { NGDockUpdateBackdrop(b,NO); }
+        NGDockUpdateBackdrop(b,NO);
         NGDockArmPoll(b);
     });
 }
@@ -292,55 +174,34 @@ NSDictionary *NGDockDiagnostics(UIView *dock) {
 void NGRefreshDock(UIView *dock) {
     if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return;
     [NGSeenDocks() addObject:dock];
-    NGDockLogStage(NGDockStageMountEnter,dock.class,NGDockStyle(),0);
-    if (gNGDockLocked || !NGDockEnabled() || !dock.window) {
-        NGDockLogStage(NGDockStageMountRejected,dock.class,NGDockStyle(),
-            (gNGDockLocked ? 1u : 0u)|(!NGDockEnabled() ? 2u : 0u)|(!dock.window ? 4u : 0u));
-        NGRemoveDock(dock); return;
-    }
+    if (!NGDockEnabled() || !dock.window) { NGRemoveDock(dock); return; }
     UIView *background = NGDockBackground(dock);
-    if (!background.superview || ![background isDescendantOfView:dock] || CGRectIsEmpty(background.bounds)) {
-        NGDockLogStage(NGDockStageMountRejected,dock.class,NGDockStyle(),8u);
-        NGRemoveDock(dock); return;
-    }
+    if (!background.superview || ![background isDescendantOfView:dock] || CGRectIsEmpty(background.bounds)) return;
     NGDockBinding *binding = objc_getAssociatedObject(dock,&kNGDockBindingKey);
     if (binding.updating) return;
-    NSInteger style = NGDockStyle();
-    if (binding && (binding.background != background || binding.style != style)) { NGRemoveDock(dock); binding = nil; }
+    if (binding && binding.background != background) { NGRemoveDock(dock); binding = nil; }
     if (!binding) {
-        if (!NGBundleResources()) {
-            NGDockLogStage(NGDockStageResourcesMissing,dock.class,style,0); return;
-        }
+        if (!NGBundleResources()) return;
         binding = [NGDockBinding new]; binding.dock = dock; binding.background = background;
-        binding.backgroundAlpha = background.alpha; binding.style = style; binding.dirty=YES;
+        binding.backgroundAlpha = background.alpha; binding.dirty=YES;
         CGRect frame = [background convertRect:background.bounds toView:background.superview];
         binding.wallpaper=[[NGWallpaperBackdrop alloc] initWithFrame:CGRectZero];
         [background.superview insertSubview:binding.wallpaper belowSubview:background];
-        if (style == 0) {
+        {
             Class cls = NSClassFromString(@"NGClearDockView");
-            if (!cls) { NGDockReport(binding,NGDockStageRendererMissing); [binding.wallpaper removeFromSuperview]; return; }
+            if (!cls) { [binding.wallpaper removeFromSuperview]; return; }
             binding.glass = [[cls alloc] initWithFrame:frame];
             [(id<NGGlassComponent>)binding.glass setRenderingActive:NO];
-        } else {
-            GLSGlassView *glass = [[GLSGlassView alloc] initWithFrame:frame];
-            // Exact background configuration of the original Prominent Clear button.
-            glass.style = GLSGlassStyleClear;
-            glass.glassTintColor = UIColor.secondarySystemFillColor;
-            glass.contentVibrancy = YES;
-            glass.contentVibrancyStyle = GLSContentVibrancyStyleControls;
-            glass.interactive = NO;
-            glass.tracksBackdropMotion = NO;
-            [glass gls_surface].keepsOutput = YES;
-            binding.glass = glass;
+            __weak NGDockBinding *weak = binding;
+            [(id<NGGlassComponent>)binding.glass setOnReady:^{ NGDockMarkReady(weak); }];
+
         }
-        if (style==1) [(GLSGlassView *)binding.glass setBackdropSourceView:binding.wallpaper];
         binding.glass.accessibilityIdentifier = @"NGDockGlass";
         binding.glass.isAccessibilityElement = NO;
         binding.glass.userInteractionEnabled = NO;
         objc_setAssociatedObject(dock,&kNGDockBindingKey,binding,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        binding.glass.alpha=NGDockPendingAlpha();
-        [background.superview insertSubview:binding.glass belowSubview:background];
-        NGDockReport(binding,NGDockStageMounted);
+        binding.glass.alpha=0;
+        [background.superview insertSubview:binding.glass aboveSubview:background];
 
     }
     UIView *glass = binding.glass;
@@ -366,17 +227,8 @@ void NGRefreshDock(UIView *dock) {
         binding.wallpaper.captureInterval=0.25; binding.idlePolls=0;
         [binding.timer invalidate]; binding.timer=nil;
     }
-    // Reparent/layout can reorder siblings even while the first frame is pending.
-    // Reassert both halves of the native/glass contract, not just the ready case.
-    NGDockSetVisibility(binding,binding.ready);
+    if (binding.ready) NGDockSetVisibility(binding,YES);
     NGDockSchedule(binding);
-}
-
-static void NGDockResetAll(void) {
-    for (UIView *dock in NGSeenDocks().allObjects) {
-        NGRemoveDock(dock);
-        if (!gNGDockLocked) NGRefreshDock(dock);
-    }
 }
 
 void NGRefreshDocks(void) {

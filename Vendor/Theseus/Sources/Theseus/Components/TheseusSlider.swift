@@ -1145,7 +1145,7 @@ public final class TheseusSlider: UIControl {
         config.shape.cornerRadius = -glassSize.height / 2.0
         config.lensChain = usesIOS26Look ? .sliderKnob26 : .sliderKnob
         config.nativeLens = nativeLens
-        config.edgeFeather = TheseusSwitch.glassFeather
+        config.edgeFeather = 1.0 / 3.0
         config.captureMethod = TheseusCapability.isDeviceSupported ? .layerRendering : .surfaceBased
         config.refraction.magnification = 1.0
         config.refraction.magnificationCenterY = 0

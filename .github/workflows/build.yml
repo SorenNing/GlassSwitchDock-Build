@@ -47,17 +47,12 @@ jobs:
         if: ${{ !cancelled() && inputs.simulator && steps.smoke.outcome == 'success' }}
         continue-on-error: true
         run: bash tools/run-ci-simulator.sh
-      - name: Build arm64 rootless package
-        id: arm64
+      - name: Build both real arm64 and arm64e packages
+        id: packages
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
         continue-on-error: true
-        run: make build ARCH=arm64
-      - name: Build real arm64e RootHide package
-        id: arm64e
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
-        continue-on-error: true
-        run: make build ARCH=arm64e
-      - name: Re-extract final RootHide package and verify native strict signatures
+        run: python3 tools/build.py --arch all
+      - name: Re-extract both final packages and verify native strict signatures
         id: verify
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.source.outcome == 'success' }}
         continue-on-error: true
@@ -69,8 +64,7 @@ jobs:
           SETUP_RESULT: ${{ steps.setup.outcome }}
           SOURCE_RESULT: ${{ steps.source.outcome }}
           INFRA_RESULT: ${{ steps.infra.outcome }}
-          ARM64_RESULT: ${{ steps.arm64.outcome }}
-          ARM64E_RESULT: ${{ steps.arm64e.outcome }}
+          PACKAGES_RESULT: ${{ steps.packages.outcome }}
           VERIFY_RESULT: ${{ steps.verify.outcome }}
           SMOKE_RESULT: ${{ steps.smoke.outcome }}
           SIMULATOR_RESULT: ${{ steps.simulator.outcome }}

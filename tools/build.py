@@ -65,9 +65,8 @@ class Build:
         result = check()
         (self.evidence / 'source-check.json').write_text(json.dumps(result, indent=2)+'\n')
         self.src = discover()
-        g = self.src['gsrc']
-        self.includes = [ROOT / 'src', self.obj, ROOT / 'packaging/include', g/'include',
-                         g/'Platform', g/'Core/include', g/'Core', g/'Shaders', ROOT/'tests/Harness']
+        g = ROOT / 'Vendor/Theseus'
+        self.includes = [ROOT / 'src', self.obj, ROOT / 'packaging/include', ROOT/'tests/Harness']
         if self.harness:
             (self.obj/'FixtureConfig.h').write_text('#pragma once\n#define NG_PREFERENCE_DOMAIN @"'+CONFIG['package']+'"\n')
         self.ccbase = ['-target', self.target, '-isysroot', self.sdk, '-O2', '-fblocks', '-fmodules',
@@ -161,8 +160,7 @@ class Build:
 
     def resources(self, destination):
         destination.mkdir(parents=True, exist_ok=True)
-        groups = [(self.src['theseus_metal'], destination, 'com.ning.glassswitchdock.resources'),
-                  (self.src['glassify_metal'], destination/'GlassifyShaders.bundle', 'com.ning.glassswitchdock.glassifyshaders')]
+        groups = [(self.src['theseus_metal'], destination, 'com.ning.glassswitchdock.resources')]
         for sources, bundle, ident in groups:
             bundle.mkdir(parents=True, exist_ok=True)
             air = []
@@ -179,7 +177,7 @@ class Build:
 
     def core(self):
         self.swift_library()
-        objects = self.compile(self.src['core']+self.src['cpp']+self.src['platform'])
+        objects = self.compile(self.src['core'])
         self.objects = objects
         if self.harness:
             return self.harness_app(objects)
@@ -265,7 +263,7 @@ class Build:
         shutil.copy2(ROOT/'prefs/Resources/entry.plist', entry/'GlassSwitchDock.plist')
         shutil.copy2(icon_source('pkgicon.png'), icons/(CONFIG['package']+'.png'))
         shutil.copytree(self.out/'GlassSwitchDockResources.bundle', resources/'GlassSwitchDockResources.bundle')
-        for vendor in ('Theseus', 'Glassify'):
+        for vendor in ('Theseus',):
             for filename in ('LICENSE', 'LICENSE.md', 'NOTICE', 'UPSTREAM.json'):
                 src = ROOT/'Vendor'/vendor/filename
                 if src.is_file():
@@ -279,7 +277,7 @@ class Build:
         control.update({'Package': CONFIG['package'], 'Name': CONFIG['name'], 'Version': CONFIG['version'],
                         'Architecture': variant['architecture'], 'Author': CONFIG['author'],
                         'Maintainer': CONFIG.get('maintainer', 'Ning'), 'Section': 'Tweaks', 'Depends': variant['depends'],
-                        'Description': 'SpringBoard-only dynamic Dock refraction using original Theseus and Glassify.',
+                        'Description': 'Theseus Clear glass background for the iOS Dock.',
                         'Homepage': CONFIG['repository'], 'Icon': 'file:///'+(variant['prefix']+'/' if variant['prefix'] else '')+
                         'usr/share/icons/'+CONFIG['package']+'.png'})
         (stage/'DEBIAN/control').write_text(''.join(k+': '+v+'\n' for k, v in control.items()))
