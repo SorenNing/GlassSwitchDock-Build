@@ -181,9 +181,16 @@ static void NGRunDockCase(NGRecorder *r, UIView *root, NSUInteger index, dispatc
                             [root addSubview:empty]; CGFloat nativeAlpha=empty.backgroundView.alpha;
                             NGRefreshFixtureDock(empty);
                             NGAfter(0.1, ^{
-                                [r check:fabs(empty.backgroundView.alpha-nativeAlpha)<0.001 && NGMaterial(empty,style).alpha<=0.001
+                                UIView *pending=NGMaterial(empty,style);
+                                NSArray *siblings=empty.backgroundView.superview.subviews;
+                                [r check:pending!=nil && NGMaterialCount(empty)==1 &&
+                                    fabs(empty.backgroundView.alpha-nativeAlpha)<0.001 && NGMaterial(empty,style).alpha<=0.001 &&
+                                    pending.alpha>0 && ![NGDockDiagnostics(empty)[@"ready"] boolValue] &&
+                                    [siblings indexOfObjectIdenticalTo:pending]<[siblings indexOfObjectIdenticalTo:empty.backgroundView]
                                     name:NGDockID(cls,style,@"initial_failure_retains_native_background")
-                                    evidence:@{@"alpha":@(empty.backgroundView.alpha),@"nativeAlpha":@(nativeAlpha)}];
+                                    evidence:@{@"alpha":@(empty.backgroundView.alpha),@"nativeAlpha":@(nativeAlpha),
+                                        @"glassAlpha":@(pending.alpha),@"layerOpacity":@(pending.layer.opacity),
+                                        @"diagnostics":NGDockDiagnostics(empty)}];
                                 NGRemoveDock(empty); [empty removeFromSuperview];
                                 NSUInteger hiddenAttempts=capture.captureAttempts;
                                 dock.hidden=YES;

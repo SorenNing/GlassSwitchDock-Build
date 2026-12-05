@@ -7,10 +7,26 @@ typedef void (*NGHookFunction)(Class, SEL, IMP, IMP *);
 static NGHookFunction gNGHook;
 static void (*gDockLayout)(id,SEL), (*gDockWindow)(id,SEL);
 static void (*gFloatingLayout)(id,SEL), (*gFloatingWindow)(id,SEL);
-static void NGDockLayout(UIView *s,SEL c) { if (gDockLayout) gDockLayout(s,c); NGRefreshDock(s); }
-static void NGDockWindow(UIView *s,SEL c) { if (gDockWindow) gDockWindow(s,c); NGRefreshDock(s); }
-static void NGFloatingLayout(UIView *s,SEL c) { if (gFloatingLayout) gFloatingLayout(s,c); NGRefreshDock(s); }
-static void NGFloatingWindow(UIView *s,SEL c) { if (gFloatingWindow) gFloatingWindow(s,c); NGRefreshDock(s); }
+void NGDockLogStage(NGDockStage stage, Class dockClass, NSInteger style, NSUInteger flags) {
+    if (!NSThread.isMainThread || stage>=NGDockStageCount) return;
+    static uint32_t seen[6];
+    NSUInteger kind=[dockClass isSubclassOfClass:NSClassFromString(@"SBFloatingDockPlatterView")] ? 1 :
+        [dockClass isSubclassOfClass:NSClassFromString(@"SBDockView")] ? 0 : 2;
+    NSUInteger slot=kind*2+(style==1 ? 1 : 0);
+    uint32_t bit=1u<<stage;
+    if (seen[slot]&bit) return;
+    seen[slot]|=bit;
+    static NSString *const names[]={@"loaded",@"hook-pending",@"hook-ready",@"hook-called",
+        @"mount-enter",@"mount-rejected",@"resources-missing",@"renderer-missing",@"mounted",
+        @"suspended",@"source-pending",@"source-ready",@"gpu-waiting",@"gpu-ready",@"restored"};
+    // No paths, image hashes/pixels, capture rectangles, or arbitrary object dumps.
+    NSLog(@"[GlassDynamicDock] diagnostic=presentation-v1 stage=%@ dock=%lu style=%ld flags=%lu",
+        names[stage],(unsigned long)kind,(long)style,(unsigned long)flags);
+}
+static void NGDockLayout(UIView *s,SEL c) { if (gDockLayout) gDockLayout(s,c); NGDockLogStage(NGDockStageHookCalled,s.class,NGDockStyle(),0); NGRefreshDock(s); }
+static void NGDockWindow(UIView *s,SEL c) { if (gDockWindow) gDockWindow(s,c); NGDockLogStage(NGDockStageHookCalled,s.class,NGDockStyle(),0); NGRefreshDock(s); }
+static void NGFloatingLayout(UIView *s,SEL c) { if (gFloatingLayout) gFloatingLayout(s,c); NGDockLogStage(NGDockStageHookCalled,s.class,NGDockStyle(),0); NGRefreshDock(s); }
+static void NGFloatingWindow(UIView *s,SEL c) { if (gFloatingWindow) gFloatingWindow(s,c); NGDockLogStage(NGDockStageHookCalled,s.class,NGDockStyle(),0); NGRefreshDock(s); }
 static BOOL NGIsSpringBoard(void) {
     NSString *bundle=NSBundle.mainBundle.bundleIdentifier;
     return [bundle isEqualToString:@"com.apple.springboard"] ||
@@ -46,7 +62,10 @@ void NGInstallDockHooks(void) {
     Class floating=NSClassFromString(@"SBFloatingDockPlatterView");
     NGInstallMethod(floating,@selector(layoutSubviews),(IMP)NGFloatingLayout,(IMP *)&gFloatingLayout);
     NGInstallMethod(floating,@selector(didMoveToWindow),(IMP)NGFloatingWindow,(IMP *)&gFloatingWindow);
-    NSLog(@"[GlassDynamicDock] hook status SB=%d substrate=%d dock=%d/%d floating=%d/%d prefix=%@",NGIsSpringBoard(),gNGHook!=NULL,gDockLayout!=NULL,gDockWindow!=NULL,gFloatingLayout!=NULL,gFloatingWindow!=NULL,NGInstallPrefix() ? @"resolved" : @"unresolved");
+    NGDockLogStage(gDockLayout && gDockWindow ? NGDockStageHookReady : NGDockStageHookPending,
+        dock,NGDockStyle(),(gNGHook ? 1u : 0u)|(gDockLayout ? 2u : 0u)|(gDockWindow ? 4u : 0u));
+    NGDockLogStage(gFloatingLayout && gFloatingWindow ? NGDockStageHookReady : NGDockStageHookPending,
+        floating,NGDockStyle(),(gNGHook ? 1u : 0u)|(gFloatingLayout ? 2u : 0u)|(gFloatingWindow ? 4u : 0u));
 }
 #ifdef NG_TESTING
 static void NGTestHook(Class cls,SEL sel,IMP replacement,IMP *original) {
@@ -72,6 +91,8 @@ __attribute__((constructor)) static void NGInitialize(void) {
     dispatch_once(&once, ^{
         dispatch_async(dispatch_get_main_queue(), ^{
             NGPreferencesReload();
+            NGDockLogStage(NGDockStageLoaded,Nil,NGDockStyle(),
+                (NGDockEnabled() ? 1u : 0u)|(NGInstallPrefix()!=nil ? 2u : 0u)|(NGBundleResources()!=nil ? 4u : 0u));
             CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(),NULL,NGChanged,
                 CFSTR("com.ning.glassswitchdock/changed"),NULL,CFNotificationSuspensionBehaviorDeliverImmediately);
             // Retry missing classes/runtime only; individual original IMP guards prevent duplicate hooks.
