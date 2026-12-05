@@ -7,6 +7,7 @@
 @interface NGTheseusProbe : NSObject
 + (NSDictionary *)inspectClear:(UIView *)view;
 + (NSDictionary *)snapshot:(UIView *)view path:(NSString *)path;
++ (void)renderNow:(UIView *)view;
 + (NSDictionary *)settings;
 @end
 

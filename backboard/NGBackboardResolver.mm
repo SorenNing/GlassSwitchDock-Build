@@ -381,9 +381,9 @@ bool NGBackboardResolveSymbols(NGBackboardResolvedSymbols *out, unsigned osMajor
         Executable(NGBackboardStripCode(out->gaussianVtable[out->edgeInfoSlot - 3]))) {
         out->renderSlot = out->edgeInfoSlot - 3;
     }
-    if (out->edgeInfoSlot < 0 || out->renderSlot < 0 || out->renderSlot >= 22 ||
-        out->renderSlot == out->edgeInfoSlot) {
-        return Fail("invalid Gaussian vtable slots");
+    if (out->renderSlot < 0 || out->renderSlot >= 22 ||
+        (out->edgeInfoSlot >= 0 && out->renderSlot == out->edgeInfoSlot)) {
+        return Fail("invalid Gaussian render vtable slot");
     }
 
     out->internAtom = (NGInternAtomFn)NGBackboardMakeCallable(atom);

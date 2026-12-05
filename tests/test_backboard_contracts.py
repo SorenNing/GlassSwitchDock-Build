@@ -36,6 +36,11 @@ class BackboardContracts(unittest.TestCase):
         self.assertIn('NGTheseusRenderToDestination', rnd)
         self.assertIn('MTLTextureUsageRenderTarget', rnd)
 
+    def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):
+        res = (ROOT / 'backboard/NGBackboardResolver.mm').read_text()
+        self.assertNotIn('out->edgeInfoSlot < 0 || out->renderSlot < 0', res)
+        self.assertIn('out->edgeInfoSlot >= 0 && out->renderSlot == out->edgeInfoSlot', res)
+
 
 if __name__ == '__main__':
     unittest.main()

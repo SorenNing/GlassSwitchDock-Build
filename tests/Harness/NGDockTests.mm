@@ -135,9 +135,9 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
             glassCount++;
         }
     }
-    BOOL cleanMaterial = glassView != nil && !glassView.userInteractionEnabled && glassView.subviews.count == 0;
+    BOOL cleanMaterial = glassView != nil && glassCount == 1 && !glassView.userInteractionEnabled && glassView.subviews.count == 0;
     [r check:cleanMaterial name:[prefix stringByAppendingString:@".material_has_no_labels_sliders_or_touch_interception"]
-       evidence:@{@"found": @(glassView != nil), @"userInteraction": @(glassView.userInteractionEnabled), @"subviews": @(glassView.subviews.count)}];
+       evidence:@{@"found": @(glassView != nil), @"count": @(glassCount), @"userInteraction": @(glassView.userInteractionEnabled), @"subviews": @(glassView.subviews.count)}];
 
     CGPoint iconCenter = [dock convertPoint:CGPointMake(CGRectGetMidX(dock.icon.bounds), CGRectGetMidY(dock.icon.bounds)) fromView:dock.icon];
     UIView *hit = [dock hitTest:iconCenter withEvent:nil];
@@ -149,10 +149,14 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
 
     // Trait switch light -> dark -> light
     dock.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [dock layoutIfNeeded];
+    NGPump(0.02);
     NGRefreshFixtureDock(dock);
     NSDictionary *darkDiag = NGDockDiagnostics(dock);
     BOOL switchedDark = [[darkDiag[@"filterType"] description] hasPrefix:expectedDark];
     dock.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    [dock layoutIfNeeded];
+    NGPump(0.02);
     NGRefreshFixtureDock(dock);
     NSDictionary *lightAgain = NGDockDiagnostics(dock);
     BOOL switchedLight = [[lightAgain[@"filterType"] description] hasPrefix:expectedLight];
@@ -186,6 +190,21 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
 
     [dock removeFromSuperview];
     NGWritePreferences(YES);
+}
+
+static void NGWaitForOrigSnapshot(UIView *origGlass, NSString *pngPath, CFTimeInterval deadline,
+                                  void (^done)(NSDictionary *snap)) {
+    NSDictionary *snap = [NGTheseusProbe snapshot:origGlass path:pngPath];
+    if ([snap[@"ready"] boolValue] || CACurrentMediaTime() >= deadline) {
+        done(snap);
+        return;
+    }
+    [(id<NGGlassComponent>)origGlass invalidateBackdrop];
+    [NGTheseusProbe renderNow:origGlass];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        NGWaitForOrigSnapshot(origGlass, pngPath, deadline, done);
+    });
 }
 
 static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block_t completion) {
@@ -303,94 +322,100 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
 
     // Parity verification against original unmodified NGClearDockView (TheseusView)
     Class clearCls = NSClassFromString(@"NGClearDockView");
-    UIView *sourceHost = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 358, 88)];
+    UIView *parityBox = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 358, 88)];
+    UIView *sourceHost = [[UIView alloc] initWithFrame:parityBox.bounds];
     sourceHost.backgroundColor = [UIColor colorWithRed:0.15 green:0.55 blue:0.88 alpha:1.0];
-    [root addSubview:sourceHost];
-    UIView *origGlass = clearCls ? [[clearCls alloc] initWithFrame:sourceHost.bounds] : nil;
+    [parityBox addSubview:sourceHost];
+    [root addSubview:parityBox];
+    UIView *origGlass = clearCls ? [[clearCls alloc] initWithFrame:parityBox.bounds] : nil;
     if (origGlass) {
-        [sourceHost addSubview:origGlass];
+        [parityBox addSubview:origGlass];
+        [parityBox layoutIfNeeded];
         [(id<NGGlassComponent>)origGlass configureWithRadius:30.0 source:sourceHost excluded:@[]];
         [origGlass layoutIfNeeded];
+        [CATransaction flush];
         [(id<NGGlassComponent>)origGlass setRenderingActive:YES];
         [(id<NGGlassComponent>)origGlass invalidateBackdrop];
-        NGPump(0.25);
-        NSDictionary *origMeta = [NGTheseusProbe inspectClear:origGlass];
+        [NGTheseusProbe renderNow:origGlass];
         NSString *origPngPath = [r.output stringByAppendingPathComponent:@"original-theseus-clear.png"];
-        NSDictionary *origSnap = [NGTheseusProbe snapshot:origGlass path:origPngPath];
-        [(id<NGGlassComponent>)origGlass setRenderingActive:NO];
-        [origGlass removeFromSuperview];
-        [sourceHost removeFromSuperview];
+        NGWaitForOrigSnapshot(origGlass, origPngPath, CACurrentMediaTime() + 8.0, ^(NSDictionary *origSnap) {
+            NSDictionary *origMeta = [NGTheseusProbe inspectClear:origGlass];
+            [(id<NGGlassComponent>)origGlass setRenderingActive:NO];
+            [origGlass removeFromSuperview];
+            [parityBox removeFromSuperview];
 
-        // Feed exact solid same color into our backboard renderer at the same dimensions/scale and verify
-        // exact iOS 17 (.iOS27) GlassRim.clear face formula + transparent corners + brightened rim,
-        // alongside original unmodified NGClearDockView GPU render.
-        NSUInteger ow = [origSnap[@"width"] unsignedIntegerValue];
-        NSUInteger oh = [origSnap[@"height"] unsignedIntegerValue];
-        BOOL parityChecked = NO;
-        double maxFaceErr255 = 999.0;
-        int rimLuma = 0, centerLuma = 0;
-        if ([origSnap[@"ready"] boolValue] && ow >= 100 && oh >= 40) {
-            MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                          width:ow height:oh mipmapped:NO];
-            sd.usage = MTLTextureUsageShaderRead;
-            sd.storageMode = MTLStorageModeShared;
-            id<MTLTexture> flatSrc = [device newTextureWithDescriptor:sd];
-            const double inR = 0.15, inG = 0.55, inB = 0.88;
-            std::vector<uint8_t> flat(ow * oh * 4);
-            for (size_t i = 0; i < ow * oh; ++i) {
-                flat[i * 4 + 0] = (uint8_t)lround(inB * 255.0);
-                flat[i * 4 + 1] = (uint8_t)lround(inG * 255.0);
-                flat[i * 4 + 2] = (uint8_t)lround(inR * 255.0);
-                flat[i * 4 + 3] = 255;
-            }
-            [flatSrc replaceRegion:MTLRegionMake2D(0, 0, ow, oh) mipmapLevel:0 withBytes:flat.data() bytesPerRow:ow * 4];
-            id<MTLTexture> bbOut = NGMakeDestinationTexture(device, ow, oh);
-            NGDockGeometryState parityGeo = { 358.0f, 88.0f, 30.0f, (float)ow / 358.0f, false, false, true };
-            id<MTLCommandBuffer> cbP = [queue commandBuffer];
-            BOOL okP = NGTheseusRenderToDestination(device, library, cbP, flatSrc, bbOut, &parityGeo, false);
-            [cbP commit];
-            [cbP waitUntilCompleted];
-            if (okP && cbP.status == MTLCommandBufferStatusCompleted) {
-                auto bbPx = NGReadTextureBGRA(bbOut);
-                NGWriteBGRAPNG(bbPx.data(), ow, oh, [r.output stringByAppendingPathComponent:@"backboard-theseus-clear.png"]);
-                // Analytical iOS 17 (.iOS27) GlassRim.clear face: black=0.125, white=1.08, saturation=1.06, maxLuma=1.0
-                double luma = 0.2126 * inR + 0.7152 * inG + 0.0722 * inB;
-                double offset = 0.125 + (1.08 - 0.125) * luma - luma;
-                double mR = inR + offset, mG = inG + offset, mB = inB + offset;
-                double mL = 0.2126 * mR + 0.7152 * mG + 0.0722 * mB;
-                double expR = fmin(fmax(mL + 1.06 * (mR - mL), 0.0), 1.0) * 255.0;
-                double expG = fmin(fmax(mL + 1.06 * (mG - mL), 0.0), 1.0) * 255.0;
-                double expB = fmin(fmax(mL + 1.06 * (mB - mL), 0.0), 1.0) * 255.0;
-
-                size_t ck = ((oh / 2) * ow + (ow / 2)) * 4;
-                double eB = fabs((double)bbPx[ck + 0] - expB);
-                double eG = fabs((double)bbPx[ck + 1] - expG);
-                double eR = fabs((double)bbPx[ck + 2] - expR);
-                maxFaceErr255 = fmax(eR, fmax(eG, eB));
-                centerLuma = (int)lround(0.2126 * bbPx[ck + 2] + 0.7152 * bbPx[ck + 1] + 0.0722 * bbPx[ck + 0]);
-
-                // Sample top border rim band (~1-2 px inside top center edge)
-                int maxRim = 0;
-                for (NSUInteger ry = 0; ry < MIN((NSUInteger)8, oh / 4); ++ry) {
-                    size_t rk = (ry * ow + (ow / 2)) * 4;
-                    if (bbPx[rk + 3] >= 200) {
-                        int rl = (int)lround(0.2126 * bbPx[rk + 2] + 0.7152 * bbPx[rk + 1] + 0.0722 * bbPx[rk + 0]);
-                        if (rl > maxRim) maxRim = rl;
-                    }
+            // Feed exact solid same color into our backboard renderer at the same dimensions/scale and verify
+            // exact iOS 17 (.iOS27) GlassRim.clear face formula + transparent corners + brightened rim,
+            // alongside original unmodified NGClearDockView GPU render.
+            NSUInteger ow = [origSnap[@"width"] unsignedIntegerValue];
+            NSUInteger oh = [origSnap[@"height"] unsignedIntegerValue];
+            BOOL parityChecked = NO;
+            double maxFaceErr255 = 999.0;
+            int rimLuma = 0, centerLuma = 0;
+            if ([origSnap[@"ready"] boolValue] && ow >= 100 && oh >= 40) {
+                MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                              width:ow height:oh mipmapped:NO];
+                sd.usage = MTLTextureUsageShaderRead;
+                sd.storageMode = MTLStorageModeShared;
+                id<MTLTexture> flatSrc = [device newTextureWithDescriptor:sd];
+                const double inR = 0.15, inG = 0.55, inB = 0.88;
+                std::vector<uint8_t> flat(ow * oh * 4);
+                for (size_t i = 0; i < ow * oh; ++i) {
+                    flat[i * 4 + 0] = (uint8_t)lround(inB * 255.0);
+                    flat[i * 4 + 1] = (uint8_t)lround(inG * 255.0);
+                    flat[i * 4 + 2] = (uint8_t)lround(inR * 255.0);
+                    flat[i * 4 + 3] = 255;
                 }
-                rimLuma = maxRim;
-                parityChecked = (maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma);
-            }
-        }
-        [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
-            name:@"backboard.gpu.parity_with_original_theseus_clear"
-        evidence:@{@"maxFaceErr255": @(maxFaceErr255), @"centerLuma": @(centerLuma), @"rimLuma": @(rimLuma),
-                   @"origMeta": origMeta ?: @{}, @"origSnap": origSnap ?: @{}}];
-    } else {
-        [sourceHost removeFromSuperview];
-        [r check:NO name:@"backboard.gpu.parity_with_original_theseus_clear" evidence:@{@"error": @"NGClearDockView missing"}];
-    }
+                [flatSrc replaceRegion:MTLRegionMake2D(0, 0, ow, oh) mipmapLevel:0 withBytes:flat.data() bytesPerRow:ow * 4];
+                id<MTLTexture> bbOut = NGMakeDestinationTexture(device, ow, oh);
+                NGDockGeometryState parityGeo = { 358.0f, 88.0f, 30.0f, (float)ow / 358.0f, false, false, true };
+                id<MTLCommandBuffer> cbP = [queue commandBuffer];
+                BOOL okP = NGTheseusRenderToDestination(device, library, cbP, flatSrc, bbOut, &parityGeo, false);
+                [cbP commit];
+                [cbP waitUntilCompleted];
+                if (okP && cbP.status == MTLCommandBufferStatusCompleted) {
+                    auto bbPx = NGReadTextureBGRA(bbOut);
+                    NGWriteBGRAPNG(bbPx.data(), ow, oh, [r.output stringByAppendingPathComponent:@"backboard-theseus-clear.png"]);
+                    // Analytical iOS 17 (.iOS27) GlassRim.clear face: black=0.125, white=1.08, saturation=1.06, maxLuma=1.0
+                    double luma = 0.2126 * inR + 0.7152 * inG + 0.0722 * inB;
+                    double offset = 0.125 + (1.08 - 0.125) * luma - luma;
+                    double mR = inR + offset, mG = inG + offset, mB = inB + offset;
+                    double mL = 0.2126 * mR + 0.7152 * mG + 0.0722 * mB;
+                    double expR = fmin(fmax(mL + 1.06 * (mR - mL), 0.0), 1.0) * 255.0;
+                    double expG = fmin(fmax(mL + 1.06 * (mG - mL), 0.0), 1.0) * 255.0;
+                    double expB = fmin(fmax(mL + 1.06 * (mB - mL), 0.0), 1.0) * 255.0;
 
+                    size_t ck = ((oh / 2) * ow + (ow / 2)) * 4;
+                    double eB = fabs((double)bbPx[ck + 0] - expB);
+                    double eG = fabs((double)bbPx[ck + 1] - expG);
+                    double eR = fabs((double)bbPx[ck + 2] - expR);
+                    maxFaceErr255 = fmax(eR, fmax(eG, eB));
+                    centerLuma = (int)lround(0.2126 * bbPx[ck + 2] + 0.7152 * bbPx[ck + 1] + 0.0722 * bbPx[ck + 0]);
+
+                    // Sample top border rim band (~1-2 px inside top center edge)
+                    int maxRim = 0;
+                    for (NSUInteger ry = 0; ry < MIN((NSUInteger)8, oh / 4); ++ry) {
+                        size_t rk = (ry * ow + (ow / 2)) * 4;
+                        if (bbPx[rk + 3] >= 200) {
+                            int rl = (int)lround(0.2126 * bbPx[rk + 2] + 0.7152 * bbPx[rk + 1] + 0.0722 * bbPx[rk + 0]);
+                            if (rl > maxRim) maxRim = rl;
+                        }
+                    }
+                    rimLuma = maxRim;
+                    parityChecked = (maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma);
+                }
+            }
+            [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
+                name:@"backboard.gpu.parity_with_original_theseus_clear"
+            evidence:@{@"maxFaceErr255": @(maxFaceErr255), @"centerLuma": @(centerLuma), @"rimLuma": @(rimLuma),
+                       @"origMeta": origMeta ?: @{}, @"origSnap": origSnap ?: @{}}];
+            NGTheseusRendererShutdown();
+            completion();
+        });
+        return;
+    }
+    [parityBox removeFromSuperview];
+    [r check:NO name:@"backboard.gpu.parity_with_original_theseus_clear" evidence:@{@"error": @"NGClearDockView missing"}];
     NGTheseusRendererShutdown();
     completion();
 }

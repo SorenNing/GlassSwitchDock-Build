@@ -75,6 +75,10 @@ final class NGTheseusProbe: NSObject {
                 "width": image.width, "height": image.height, "wrotePNG": wrote]
     }
 
+    @objc static func renderNow(_ view: UIView) {
+        (view as? TheseusView)?.renderNow()
+    }
+
     @objc static func settings() -> NSDictionary {
         let settings = TheseusSettings.shared
         return ["glassStyle": String(describing: settings.glassStyle),

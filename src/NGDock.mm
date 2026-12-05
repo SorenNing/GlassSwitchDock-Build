@@ -297,6 +297,7 @@ void NGRefreshDock(UIView *dock) {
     if (radius <= 0.0) {
         for (UIView *child in background.subviews) radius = MAX(radius, child.layer.cornerRadius);
     }
+    if (radius <= 0.0) radius = dock.layer.cornerRadius;
     if (radius <= 0.0) radius = shortSide * 0.5;
     radius = MIN(MAX(radius, 0.01), shortSide * 0.5);
     BOOL continuousCapsule = (radius >= shortSide * 0.5 - 0.5);

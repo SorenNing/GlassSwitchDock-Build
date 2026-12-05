@@ -112,6 +112,12 @@ void NGWritePreferences(BOOL enabledDock) {
 }
 
 void NGRefreshFixtureDock(UIView *dock) {
+    [dock setNeedsLayout];
+    [dock layoutIfNeeded];
+    SEL updateTraits = NSSelectorFromString(@"updateTraitsIfNeeded");
+    if ([dock respondsToSelector:updateTraits]) {
+        ((void(*)(id, SEL))objc_msgSend)(dock, updateTraits);
+    }
     NGRefreshDock(dock);
     NGRefreshDocks();
     [dock layoutIfNeeded];
