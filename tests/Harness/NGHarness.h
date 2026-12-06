@@ -33,6 +33,7 @@
 @interface SBDockView : UIView
 @property(nonatomic, strong) UIView *backgroundView;
 @property(nonatomic, strong) UIButton *icon;
+- (void)setBackgroundAlpha:(CGFloat)alpha;
 @end
 @interface SBFloatingDockPlatterView : SBDockView
 @end

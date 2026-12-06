@@ -124,8 +124,26 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
                    [diag[@"filterAttached"] boolValue] &&
                    [[diag[@"filterType"] description] hasPrefix:expectedLight] &&
                    [diag[@"nativeAlpha"] doubleValue] == 0.0 &&
-                   [diag[@"glassAlpha"] doubleValue] > 0.99;
+                   [diag[@"nativeHidden"] boolValue] &&
+                   [diag[@"glassAlpha"] doubleValue] > 0.99 &&
+                   ![diag[@"glassHidden"] boolValue] &&
+                   [diag[@"backdropBelowNative"] boolValue];
     [r check:mounted name:[prefix stringByAppendingString:@".zero_sampling_cabackdrop_mounted"] evidence:diag];
+
+    // Native setBackgroundAlpha: must forward alpha to glass without ever re-exposing native MTMaterialView blur
+    BOOL interceptedFade = NGDockHandleBackgroundAlpha(dock, 0.35);
+    NSDictionary *fadeDiag = NGDockDiagnostics(dock);
+    BOOL fadeOK = interceptedFade && dock.backgroundView.hidden && dock.backgroundView.alpha == 0.0 &&
+                  fabs([fadeDiag[@"glassAlpha"] doubleValue] - 0.35) < 0.01 &&
+                  [fadeDiag[@"backdropBelowNative"] boolValue];
+    BOOL interceptedFull = NGDockHandleBackgroundAlpha(dock, 1.0);
+    NSDictionary *fullDiag = NGDockDiagnostics(dock);
+    BOOL fullOK = interceptedFull && dock.backgroundView.hidden && dock.backgroundView.alpha == 0.0 &&
+                  [fullDiag[@"glassAlpha"] doubleValue] > 0.99 &&
+                  ![fullDiag[@"glassHidden"] boolValue] &&
+                  [fullDiag[@"backdropBelowNative"] boolValue];
+    [r check:fadeOK && fullOK name:[prefix stringByAppendingString:@".background_alpha_intercepted_without_native_bleed"]
+       evidence:@{@"fade": fadeDiag ?: @{}, @"full": fullDiag ?: @{}}];
 
     UIView *glassView = nil;
     NSUInteger glassCount = 0;
@@ -174,19 +192,19 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
     // Safe-mode / backboardd not ready fail-closed fallback
     NGSetTestBackboardReadyState(NG_DOCK_READY_OFF);
     NGPump(0.02);
-    BOOL safeRestored = dock.backgroundView.alpha > 0.99 && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
+    BOOL safeRestored = dock.backgroundView.alpha > 0.99 && !dock.backgroundView.hidden && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
     NGSetTestBackboardReadyState(NG_DOCK_READY_IDENTITY_HOOKED);
     NGPump(0.02);
-    BOOL safeRecovered = [NGDockDiagnostics(dock)[@"active"] boolValue] && dock.backgroundView.alpha == 0.0;
+    BOOL safeRecovered = [NGDockDiagnostics(dock)[@"active"] boolValue] && dock.backgroundView.alpha == 0.0 && dock.backgroundView.hidden;
     [r check:safeRestored && safeRecovered name:[prefix stringByAppendingString:@".safemode_restores_native_background"]
        evidence:@{@"restored": @(safeRestored), @"recovered": @(safeRecovered)}];
 
     // Disable restores native background
     NGWritePreferences(NO);
     NGRefreshFixtureDock(dock);
-    BOOL disabledOK = dock.backgroundView.alpha > 0.99 && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
+    BOOL disabledOK = dock.backgroundView.alpha > 0.99 && !dock.backgroundView.hidden && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
     [r check:disabledOK name:[NSString stringWithFormat:@"dock.%@.disable_restores_background", clsName]
-       evidence:@{@"nativeAlpha": @(dock.backgroundView.alpha)}];
+       evidence:@{@"nativeAlpha": @(dock.backgroundView.alpha), @"nativeHidden": @(dock.backgroundView.hidden)}];
 
     [dock removeFromSuperview];
     NGWritePreferences(YES);

@@ -12,6 +12,7 @@ FOUNDATION_EXPORT void NGRefreshDock(UIView *dock);
 FOUNDATION_EXPORT void NGRefreshDocks(void);
 FOUNDATION_EXPORT void NGRemoveDock(UIView *dock);
 FOUNDATION_EXPORT void NGRefreshAll(void);
+FOUNDATION_EXPORT BOOL NGDockHandleBackgroundAlpha(UIView *dock, CGFloat alpha);
 FOUNDATION_EXPORT void NGDockHandleBackboardStateChange(void);
 FOUNDATION_EXPORT uint64_t NGBackboardReadyState(void);
 #ifdef NG_TESTING

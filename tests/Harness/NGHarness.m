@@ -85,6 +85,9 @@
     }
     return self;
 }
+- (void)setBackgroundAlpha:(CGFloat)alpha {
+    _backgroundView.alpha = alpha;
+}
 @end
 @implementation SBFloatingDockPlatterView
 @end

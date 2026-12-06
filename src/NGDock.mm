@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 #import <notify.h>
 #import <unistd.h>
+#include <math.h>
 
 static char kNGDockBindingKey;
 static int gNGReadyNotifyToken = -1;
@@ -190,6 +191,7 @@ static UIView *NGDockBackground(UIView *dock) {
 @property(nonatomic, weak) UIView *background;
 @property(nonatomic, strong) NGDockBackdropView *backdropView;
 @property(nonatomic) CGFloat backgroundAlpha;
+@property(nonatomic) BOOL backgroundHidden;
 @property(nonatomic) CGFloat radius;
 @property(nonatomic) BOOL isFloating;
 @property(nonatomic) BOOL continuousCapsule;
@@ -211,50 +213,93 @@ static NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshV
 
 static void NGDockRestore(NGDockBinding *binding) {
     if (!binding) return;
+    binding.active = NO;
+    UIView *dock = binding.dock;
+    CGFloat restoreAlpha = binding.backgroundAlpha;
+    BOOL restoreHidden = binding.backgroundHidden;
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        binding.backdropView.hidden = YES;
+        binding.backdropView.alpha = 0.0;
         [binding.backdropView removeFromSuperview];
         if (binding.background) {
-            binding.background.alpha = binding.backgroundAlpha;
+            binding.background.hidden = restoreHidden;
+            binding.background.alpha = restoreAlpha;
+        }
+        if (dock) {
+            SEL setBgAlpha = NSSelectorFromString(@"setBackgroundAlpha:");
+            if ([dock respondsToSelector:setBgAlpha]) {
+                NSMethodSignature *sig = [dock methodSignatureForSelector:setBgAlpha];
+                if (sig.numberOfArguments == 3 &&
+                    ([sig getArgumentTypeAtIndex:2][0] == 'd' || [sig getArgumentTypeAtIndex:2][0] == 'f')) {
+                    ((void(*)(id, SEL, CGFloat))objc_msgSend)(dock, setBgAlpha, restoreAlpha);
+                }
+            }
         }
         [CATransaction commit];
     }];
-    binding.active = NO;
 }
 
 void NGRemoveDock(UIView *dock) {
     if (!dock) return;
     NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
-    NGDockRestore(binding);
     objc_setAssociatedObject(dock, &kNGDockBindingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NGDockRestore(binding);
 }
 
 static void NGDockApplyVisibility(NGDockBinding *binding, BOOL active) {
+    binding.active = active;
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         UIView *host = binding.background.superview;
         if (host && binding.backdropView.superview != host) {
             [binding.backdropView removeFromSuperview];
-            [host insertSubview:binding.backdropView aboveSubview:binding.background];
+            [host insertSubview:binding.backdropView belowSubview:binding.background];
         } else if (host) {
             NSArray<UIView *> *siblings = host.subviews;
             NSUInteger nativeIdx = [siblings indexOfObjectIdenticalTo:binding.background];
             NSUInteger glassIdx = [siblings indexOfObjectIdenticalTo:binding.backdropView];
-            if (active && glassIdx < nativeIdx) {
-                [host insertSubview:binding.backdropView aboveSubview:binding.background];
-            } else if (!active && glassIdx > nativeIdx) {
+            if (nativeIdx != NSNotFound && glassIdx != NSNotFound && glassIdx > nativeIdx) {
                 [host insertSubview:binding.backdropView belowSubview:binding.background];
             }
         }
         CGFloat nativeAlpha = active ? 0.0 : binding.backgroundAlpha;
+        BOOL nativeHidden = active ? YES : binding.backgroundHidden;
         CGFloat glassAlpha = active ? binding.backgroundAlpha : 0.0;
+        BOOL glassHidden = active ? binding.backgroundHidden : YES;
+        if (binding.background.hidden != nativeHidden) binding.background.hidden = nativeHidden;
         if (binding.background.alpha != nativeAlpha) binding.background.alpha = nativeAlpha;
+        if (binding.backdropView.hidden != glassHidden) binding.backdropView.hidden = glassHidden;
         if (binding.backdropView.alpha != glassAlpha) binding.backdropView.alpha = glassAlpha;
         [CATransaction commit];
     }];
-    binding.active = active;
+}
+
+BOOL NGDockHandleBackgroundAlpha(UIView *dock, CGFloat alpha) {
+    if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return NO;
+    CGFloat clamped = fmin(fmax(alpha, 0.0), 1.0);
+    NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
+    if (!binding) {
+        NGRefreshDock(dock);
+        binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
+    }
+    if (!binding || !binding.active) return NO;
+    binding.backgroundAlpha = clamped;
+    if (binding.background) {
+        if (!binding.background.hidden) binding.background.hidden = YES;
+        if (binding.background.alpha != 0.0) binding.background.alpha = 0.0;
+    }
+    if (binding.backdropView) {
+        if (binding.backdropView.hidden != binding.backgroundHidden) {
+            binding.backdropView.hidden = binding.backgroundHidden;
+        }
+        if (binding.backdropView.alpha != clamped) {
+            binding.backdropView.alpha = clamped;
+        }
+    }
+    return YES;
 }
 
 void NGRefreshDock(UIView *dock) {
@@ -281,12 +326,17 @@ void NGRefreshDock(UIView *dock) {
         binding.dock = dock;
         binding.background = background;
         binding.backgroundAlpha = (background.alpha > 0.01) ? background.alpha : 1.0;
+        binding.backgroundHidden = background.hidden;
         binding.isFloating = [NSStringFromClass(dock.class) containsString:@"Floating"];
         CGRect frame = [background convertRect:background.bounds toView:background.superview];
         binding.backdropView = [[NGDockBackdropView alloc] initWithFrame:frame];
         binding.backdropView.alpha = 0.0;
+        binding.backdropView.hidden = YES;
         objc_setAssociatedObject(dock, &kNGDockBindingKey, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [background.superview insertSubview:binding.backdropView aboveSubview:background];
+        [background.superview insertSubview:binding.backdropView belowSubview:background];
+    } else if (!binding.active) {
+        binding.backgroundHidden = background.hidden;
+        if (background.alpha > 0.01) binding.backgroundAlpha = background.alpha;
     }
 
     CGRect frame = [background convertRect:background.bounds toView:background.superview];
@@ -314,7 +364,6 @@ void NGRefreshDock(UIView *dock) {
         if (!CGRectEqualToRect(binding.backdropView.frame, frame)) {
             binding.backdropView.frame = frame;
         }
-        binding.backdropView.hidden = background.hidden;
         binding.backdropView.layer.cornerRadius = radius;
         binding.backdropView.layer.cornerCurve = continuousCapsule ? kCACornerCurveContinuous : kCACornerCurveCircular;
         binding.backdropView.layer.masksToBounds = YES;
@@ -354,6 +403,14 @@ void NGDockHandleBackboardStateChange(void) {
 NSDictionary *NGDockDiagnostics(UIView *dock) {
     NGDockBinding *b = objc_getAssociatedObject(dock, &kNGDockBindingKey);
     if (!b) return @{@"mode": @"backboard-cabackdrop", @"bound": @NO, @"hasWallpaperCapture": @NO};
+    BOOL belowNative = NO;
+    UIView *host = b.background.superview;
+    if (host && b.backdropView.superview == host) {
+        NSArray<UIView *> *siblings = host.subviews;
+        NSUInteger nativeIdx = [siblings indexOfObjectIdenticalTo:b.background];
+        NSUInteger glassIdx = [siblings indexOfObjectIdenticalTo:b.backdropView];
+        belowNative = (nativeIdx != NSNotFound && glassIdx != NSNotFound && glassIdx < nativeIdx);
+    }
     return @{
         @"mode": @"backboard-cabackdrop",
         @"bound": @YES,
@@ -366,7 +423,10 @@ NSDictionary *NGDockDiagnostics(UIView *dock) {
         @"filterType": b.backdropView.appliedFilterType ?: @"",
         @"filterAttached": @(b.backdropView.filterAttached),
         @"nativeAlpha": @(b.background.alpha),
+        @"nativeHidden": @(b.background.hidden),
         @"glassAlpha": @(b.backdropView.alpha),
+        @"glassHidden": @(b.backdropView.hidden),
+        @"backdropBelowNative": @(belowNative),
         @"readyState": @(NGBackboardReadyState()),
     };
 }

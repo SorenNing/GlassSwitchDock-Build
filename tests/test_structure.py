@@ -65,12 +65,17 @@ class Structure(unittest.TestCase):
         tweak = text('src/Tweak.m')
         self.assertIn('SBDockView', tweak)
         self.assertIn('SBFloatingDockPlatterView', tweak)
+        self.assertIn('setBackgroundAlpha:', tweak)
+        self.assertIn('_backgroundContrastDidChange:', tweak)
         dock = text('src/NGDock.mm')
         self.assertIn('CABackdropLayer', dock)
         self.assertIn('CAFilter', dock)
+        self.assertIn('belowSubview:', dock)
+        self.assertNotIn('aboveSubview:', dock)
+        self.assertIn('NGDockHandleBackgroundAlpha', dock)
         self.assertNotIn('NSTimer', dock)
         b = text('src/Bridge.h')
-        for fn in ('NGRefreshDock', 'NGRemoveDock', 'NGRefreshDocks',
+        for fn in ('NGRefreshDock', 'NGRemoveDock', 'NGRefreshDocks', 'NGDockHandleBackgroundAlpha',
                    'NGPreferencesReload', 'NGStorePreference', 'NGBundleResources'):
             self.assertIn(fn + '(', b)
         for f in ('main.m', 'NGDockTests.mm', 'NGResourceTests.m'):

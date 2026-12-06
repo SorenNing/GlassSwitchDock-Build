@@ -1,7 +1,7 @@
 {
   "name": "GlassSwitchDock",
   "package": "com.ning.glassswitchdock",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "author": "Ning&Vadim Drobinin&Hung Phan",
   "repository": "https://github.com/SorenNing/GlassSwitchDock-Build",
   "deployment": "15.0",

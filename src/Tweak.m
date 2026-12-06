@@ -8,9 +8,13 @@ static NGHookFunction gNGHook;
 static void (*gDockLayout)(id, SEL);
 static void (*gDockWindow)(id, SEL);
 static void (*gDockTraits)(id, SEL, UITraitCollection *);
+static void (*gDockSetBackgroundAlpha)(id, SEL, CGFloat);
+static void (*gDockContrast)(id, SEL, id);
+static void (*gDockSetBackgroundView)(id, SEL, id);
 static void (*gFloatingLayout)(id, SEL);
 static void (*gFloatingWindow)(id, SEL);
 static void (*gFloatingTraits)(id, SEL, UITraitCollection *);
+static void (*gFloatingSetBackgroundView)(id, SEL, id);
 
 static void NGDockLayout(UIView *s, SEL c) {
     if (gDockLayout) gDockLayout(s, c);
@@ -24,6 +28,22 @@ static void NGDockTraits(UIView *s, SEL c, UITraitCollection *prev) {
     if (gDockTraits) gDockTraits(s, c, prev);
     NGRefreshDock(s);
 }
+static void NGDockSetBackgroundAlpha(UIView *s, SEL c, CGFloat alpha) {
+    if (NGDockHandleBackgroundAlpha(s, alpha)) {
+        if (gDockSetBackgroundAlpha) gDockSetBackgroundAlpha(s, c, 0.0);
+        NGRefreshDock(s);
+        return;
+    }
+    if (gDockSetBackgroundAlpha) gDockSetBackgroundAlpha(s, c, alpha);
+}
+static void NGDockContrast(UIView *s, SEL c, id arg) {
+    if (gDockContrast) gDockContrast(s, c, arg);
+    NGRefreshDock(s);
+}
+static void NGDockSetBackgroundView(UIView *s, SEL c, id view) {
+    if (gDockSetBackgroundView) gDockSetBackgroundView(s, c, view);
+    NGRefreshDock(s);
+}
 static void NGFloatingLayout(UIView *s, SEL c) {
     if (gFloatingLayout) gFloatingLayout(s, c);
     NGRefreshDock(s);
@@ -34,6 +54,10 @@ static void NGFloatingWindow(UIView *s, SEL c) {
 }
 static void NGFloatingTraits(UIView *s, SEL c, UITraitCollection *prev) {
     if (gFloatingTraits) gFloatingTraits(s, c, prev);
+    NGRefreshDock(s);
+}
+static void NGFloatingSetBackgroundView(UIView *s, SEL c, id view) {
+    if (gFloatingSetBackgroundView) gFloatingSetBackgroundView(s, c, view);
     NGRefreshDock(s);
 }
 
@@ -78,11 +102,15 @@ static void NGInstallDockHooks(void) {
     NGInstallMethod(dock, @selector(layoutSubviews), (IMP)NGDockLayout, (IMP *)&gDockLayout);
     NGInstallMethod(dock, @selector(didMoveToWindow), (IMP)NGDockWindow, (IMP *)&gDockWindow);
     NGInstallMethod(dock, @selector(traitCollectionDidChange:), (IMP)NGDockTraits, (IMP *)&gDockTraits);
+    NGInstallMethod(dock, NSSelectorFromString(@"setBackgroundAlpha:"), (IMP)NGDockSetBackgroundAlpha, (IMP *)&gDockSetBackgroundAlpha);
+    NGInstallMethod(dock, NSSelectorFromString(@"_backgroundContrastDidChange:"), (IMP)NGDockContrast, (IMP *)&gDockContrast);
+    NGInstallMethod(dock, NSSelectorFromString(@"setBackgroundView:"), (IMP)NGDockSetBackgroundView, (IMP *)&gDockSetBackgroundView);
 
     Class floating = NSClassFromString(@"SBFloatingDockPlatterView");
     NGInstallMethod(floating, @selector(layoutSubviews), (IMP)NGFloatingLayout, (IMP *)&gFloatingLayout);
     NGInstallMethod(floating, @selector(didMoveToWindow), (IMP)NGFloatingWindow, (IMP *)&gFloatingWindow);
     NGInstallMethod(floating, @selector(traitCollectionDidChange:), (IMP)NGFloatingTraits, (IMP *)&gFloatingTraits);
+    NGInstallMethod(floating, NSSelectorFromString(@"setBackgroundView:"), (IMP)NGFloatingSetBackgroundView, (IMP *)&gFloatingSetBackgroundView);
 }
 
 static void NGPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
