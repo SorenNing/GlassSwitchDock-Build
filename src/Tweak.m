@@ -28,6 +28,7 @@ static void NGDockWindow(UIView *s, SEL c) {
     NGRefreshDock(s);
 }
 static void NGDockTraits(UIView *s, SEL c, UITraitCollection *prev) {
+    NGDockWillChangeAppearance(s, prev);
     if (gDockTraits) gDockTraits(s, c, prev);
     NGRefreshDock(s);
 }
@@ -60,6 +61,7 @@ static void NGFloatingWindow(UIView *s, SEL c) {
     NGRefreshDock(s);
 }
 static void NGFloatingTraits(UIView *s, SEL c, UITraitCollection *prev) {
+    NGDockWillChangeAppearance(s, prev);
     if (gFloatingTraits) gFloatingTraits(s, c, prev);
     NGRefreshDock(s);
 }

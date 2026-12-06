@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -29,6 +30,20 @@ class ReportValidation(unittest.TestCase):
                'evidence':{'before':{'checksum':'123'},'after':{'checksum':'123'},'files':[]}}
         result=self.verify({'schema':1,'status':'passed','failures':0,'checks':[check]})
         self.assertTrue(any('unchanged/missing GPU checksum' in v for v in result['errors']))
+
+    def test_theme_lifecycle_required_ids_match_harness(self):
+        source=(Path(__file__).parent/'Harness/NGDockTests.mm').read_text()
+        emitted=set(re.findall(r'name:\[prefix stringByAppendingString:@"\.([^\"]+)"\]',source))
+        # Pixel checks use another prefix in the GPU branch, but share the same Dock IDs.
+        emitted.add('backdrop_change_changes_real_gpu_pixels')
+        self.assertEqual(set(validator.DOCK),emitted)
+        self.assertNotIn('trait_change_switches_dark_filter',validator.DOCK)
+        checks=[{'id':name,'passed':True} for name in validator.BACKBOARD]
+        result=self.verify({'schema':1,'status':'passed','failures':0,'checks':checks})
+        for cls in ('SBDockView','SBFloatingDockPlatterView'):
+            for suffix in validator.DOCK:
+                name='dock.'+cls+'.theseusClear.'+suffix
+                self.assertIn('missing required assertion: '+name,result['errors'])
 
     def test_light60_required_ids_replace_unadjusted_025_parity(self):
         expected_id='backboard.gpu.light60_expected_byte_exact_12_scenes'

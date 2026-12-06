@@ -1,5 +1,6 @@
 #import "Bridge.h"
 #import "NGDockIPC.h"
+#import "NGDockAppearance.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -268,6 +269,10 @@ static UIView *NGDockBackground(UIView *dock) {
 @property(nonatomic) BOOL isFloating;
 @property(nonatomic) BOOL continuousCapsule;
 @property(nonatomic) uint64_t lastPackedState;
+@property(nonatomic) BOOL filterIsDark;
+@property(nonatomic) UIUserInterfaceStyle observedStyle;
+@property(nonatomic) NGDockAppearanceState appearance;
+@property(nonatomic) CGFloat pendingBackgroundAlpha;
 @property(nonatomic) BOOL active;
 @end
 @implementation NGDockBinding
@@ -360,6 +365,47 @@ static void NGDockApplyVisibility(NGDockBinding *binding, BOOL active) {
     }];
 }
 
+static BOOL NGDockIsPresented(UIView *dock) {
+    if (!dock.window) return NO;
+    UIView *view = dock;
+    for (NSUInteger i = 0; view && i < 32; ++i, view = view.superview) {
+        if (view.hidden || view.alpha <= 0.01) return NO;
+    }
+    return YES;
+}
+
+void NGDockWillChangeAppearance(UIView *dock, UITraitCollection *previous) {
+    if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return;
+    NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
+    if (!binding) return;
+    UIUserInterfaceStyle style = dock.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle oldStyle = previous ? previous.userInterfaceStyle : binding.observedStyle;
+    if (oldStyle == UIUserInterfaceStyleUnspecified || style == oldStyle ||
+        binding.observedStyle == style) return;
+    binding.observedStyle = style;
+    if (binding.active && NGDockIsPresented(dock)) {
+        // Ignore only background-only crossfade requests during this appearance event.
+        // Hiding/fading the Dock or an ancestor, disabling or backend-off still wins.
+        binding.appearance = NGDockAppearanceBegin(CACurrentMediaTime(), binding.backgroundAlpha);
+        binding.pendingBackgroundAlpha = binding.backgroundAlpha;
+        double deadline = binding.appearance.until;
+        if (deadline > 0.0) {
+            __weak UIView *weakDock = dock;
+            __weak NGDockBinding *weakBinding = binding;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIView *currentDock = weakDock;
+                NGDockBinding *current = weakBinding;
+                if (!currentDock || !current || !current.active ||
+                    objc_getAssociatedObject(currentDock, &kNGDockBindingKey) != current ||
+                    current.appearance.until != deadline) return;
+                CGFloat pending = current.pendingBackgroundAlpha;
+                current.appearance = (NGDockAppearanceState){0.0, 0.0};
+                NGDockHandleBackgroundAlpha(currentDock, pending);
+            });
+        }
+    }
+}
+
 BOOL NGDockReadBackgroundAlpha(UIView *dock, CGFloat *outAlpha) {
     if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return NO;
     NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
@@ -377,6 +423,15 @@ BOOL NGDockHandleBackgroundAlpha(UIView *dock, CGFloat alpha) {
         binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
     }
     if (!binding || !binding.active) return NO;
+    NGDockWillChangeAppearance(dock, nil);
+    binding.pendingBackgroundAlpha = clamped;
+    BOOL presented = NGDockIsPresented(dock);
+    if (NGDockAppearanceHolds(binding.appearance, CACurrentMediaTime(), presented, clamped)) {
+        // The plugin already owns the material: do not mirror Apple's outgoing material fade.
+        clamped = binding.appearance.alpha;
+    } else if (!presented) {
+        binding.appearance = (NGDockAppearanceState){0.0, 0.0};
+    }
     binding.backgroundAlpha = clamped;
     if (binding.background && (!binding.background.hidden || binding.background.alpha != 0.0)) {
         [UIView performWithoutAnimation:^{
@@ -412,7 +467,8 @@ void NGRefreshDock(UIView *dock) {
     }
     UIView *background = NGDockBackground(dock);
     if (!background.superview || ![background isDescendantOfView:dock]) {
-        if (binding) NGRemoveDock(dock);
+        // An appearance transition can temporarily unparent its outgoing material.
+        // Keep the already-rendered glass until the replacement has valid geometry.
         return;
     }
     if (CGRectIsEmpty(background.bounds)) {
@@ -420,9 +476,23 @@ void NGRefreshDock(UIView *dock) {
         return;
     }
 
+    NGDockWillChangeAppearance(dock, nil);
     if (binding && binding.background != background) {
-        NGRemoveDock(dock);
-        binding = nil;
+        UIView *oldBackground = binding.background;
+        BOOL oldHidden = binding.origBackgroundHidden;
+        CGFloat oldAlpha = binding.backgroundAlpha;
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            // Restore only the outgoing native material; never remove the live glass layer.
+            oldBackground.hidden = oldHidden;
+            oldBackground.alpha = oldAlpha;
+            binding.background = background;
+            binding.origBackgroundHidden = background.hidden;
+            background.hidden = YES;
+            background.alpha = 0.0;
+            [CATransaction commit];
+        }];
     }
     if (!binding) {
         binding = [NGDockBinding new];
@@ -431,6 +501,8 @@ void NGRefreshDock(UIView *dock) {
         binding.backgroundAlpha = (background.alpha > 0.01) ? fmin(background.alpha, 1.0) : 1.0;
         binding.origBackgroundHidden = background.hidden;
         binding.isFloating = [NSStringFromClass(dock.class) containsString:@"Floating"];
+        binding.observedStyle = dock.traitCollection.userInterfaceStyle;
+        binding.filterIsDark = binding.observedStyle == UIUserInterfaceStyleDark;
         CGRect frame = [background convertRect:background.bounds toView:background.superview];
         binding.backdropView = [[NGDockBackdropView alloc] initWithFrame:frame];
         binding.backdropView.alpha = 0.0;
@@ -484,11 +556,15 @@ void NGRefreshDock(UIView *dock) {
         }];
     }
 
+    BOOL modeChanged = binding.lastPackedState != 0 &&
+                       NGDockUnpackGeometryState(binding.lastPackedState).isDark != isDark;
     binding.radius = radius;
     binding.continuousCapsule = continuousCapsule;
     binding.lastPackedState = packed;
+    if (modeChanged) [backdropLayer setNeedsDisplay];
 
-    NSString *filterName = NGFilterNameForDock(binding.isFloating, isDark, gNGRefreshVariant);
+    // The route stays installed. The backend reads the published appearance bit.
+    NSString *filterName = NGFilterNameForDock(binding.isFloating, binding.filterIsDark, gNGRefreshVariant);
     BOOL useProbeRadius = (readyState == NG_DOCK_READY_PROBE_FALLBACK);
     BOOL attached = [binding.backdropView applyFilterType:filterName
                                            useProbeRadius:useProbeRadius
@@ -537,6 +613,8 @@ NSDictionary *NGDockDiagnostics(UIView *dock) {
         @"radius": @(b.radius),
         @"continuousCapsule": @(b.continuousCapsule),
         @"packedState": @(b.lastPackedState),
+        @"renderIsDark": @(NGDockUnpackGeometryState(b.lastPackedState).isDark),
+        @"glassIdentity": [NSString stringWithFormat:@"%p", (__bridge void *)b.backdropView],
         @"filterType": b.backdropView.appliedFilterType ?: @"",
         @"filterAttached": @(b.backdropView.filterAttached),
         @"trackedAlpha": @(b.backgroundAlpha),

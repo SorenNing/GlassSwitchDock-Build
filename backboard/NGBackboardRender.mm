@@ -1,6 +1,7 @@
 #import "NGBackboardRender.h"
 #import "NGTheseusClearRenderer.h"
 #import "NGDockIPC.h"
+#import "NGDockAppearance.h"
 #import <os/lock.h>
 #include <notify.h>
 #include <string.h>
@@ -146,7 +147,8 @@ static void ExecuteRender(const RenderCall &a) {
     if (!command) return;
 
     NGDockGeometryState geometry = ReadDockGeometry(route.isFloating);
-    NGTheseusRenderToDestination(device, nil, command, source, destination, &geometry, route.isDark);
+    bool isDark = NGDockRenderDark(geometry.valid, geometry.isDark, route.isDark);
+    NGTheseusRenderToDestination(device, nil, command, source, destination, &geometry, isDark);
 }
 
 } // namespace

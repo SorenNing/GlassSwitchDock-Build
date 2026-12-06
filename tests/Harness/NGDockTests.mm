@@ -122,7 +122,6 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
 
     NSDictionary *diag = NGDockDiagnostics(dock);
     NSString *expectedLight = isFloating ? @NG_DOCK_FILTER_FLOATING_LIGHT : @NG_DOCK_FILTER_DOCK_LIGHT;
-    NSString *expectedDark = isFloating ? @NG_DOCK_FILTER_FLOATING_DARK : @NG_DOCK_FILTER_DOCK_DARK;
     BOOL mounted = [diag[@"bound"] boolValue] && [diag[@"active"] boolValue] &&
                    ![diag[@"hasWallpaperCapture"] boolValue] &&
                    [diag[@"filterAttached"] boolValue] &&
@@ -213,21 +212,98 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
 
     [r capture:dock name:prefix];
 
-    // Trait switch light -> dark -> light
+    // Exercise the real frontend across 12 appearance transitions and 72 sampled states.
+    // No filter replacement: the backend gets dark/light from the published geometry bit.
+    NSString *stableFilter = [NGDockDiagnostics(dock)[@"filterType"] copy];
+    NSString *stableGlass = [NGDockDiagnostics(dock)[@"glassIdentity"] copy];
+    BOOL stableRoute = YES, continuous = YES;
+    CGFloat minGlassAlpha = 1.0;
+    NSUInteger samples = 0;
+    const CGFloat outgoingAlpha[] = {1.0, 0.45, 0.0, 0.0, 0.65, 1.0};
+    for (NSUInteger t = 0; t < 12; ++t) {
+        UITraitCollection *previous = dock.traitCollection;
+        BOOL dark = (t % 2 == 0);
+        dock.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+        NGDockWillChangeAppearance(dock, previous);
+        for (CGFloat a : outgoingAlpha) {
+            NGDockHandleBackgroundAlpha(dock, a);
+            NGRefreshFixtureDock(dock);
+            [CATransaction flush];
+            NGPump(0.003);
+            NSDictionary *now = NGDockDiagnostics(dock);
+            stableRoute = stableRoute && [stableFilter isEqual:now[@"filterType"]] &&
+                          [stableGlass isEqual:now[@"glassIdentity"]] &&
+                          [now[@"renderIsDark"] boolValue] == dark;
+            minGlassAlpha = MIN(minGlassAlpha, [now[@"glassAlpha"] doubleValue]);
+            continuous = continuous && [now[@"active"] boolValue] && ![now[@"glassHidden"] boolValue] &&
+                         [now[@"glassAlpha"] doubleValue] > 0.99;
+            ++samples;
+        }
+    }
+    [r check:stableRoute name:[prefix stringByAppendingString:@".trait_change_preserves_filter_and_updates_mode"]
+       evidence:@{@"transitions": @12, @"samples": @(samples), @"filter": stableFilter, @"sameLayer": @(stableRoute)}];
+    [r check:continuous && samples == 72 name:[prefix stringByAppendingString:@".theme_crossfade_never_hides_glass"]
+       evidence:@{@"samples": @(samples), @"minGlassAlpha": @(minGlassAlpha), @"sameLayer": @(stableRoute)}];
+
+    // Replace the system material while retaining the already-presented glass and its alpha.
+    UIView *oldMaterial = dock.backgroundView;
+    [oldMaterial removeFromSuperview];
+    NGRefreshFixtureDock(dock);
+    BOOL keptDuringGap = [stableGlass isEqual:NGDockDiagnostics(dock)[@"glassIdentity"]] &&
+                         [NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] > 0.99;
+    UIView *newMaterial = [[UIView alloc] initWithFrame:dock.bounds];
+    newMaterial.layer.cornerRadius = isFloating ? 44.0 : 30.0;
+    dock.backgroundView = newMaterial;
+    [dock insertSubview:newMaterial atIndex:0];
+    NGRefreshFixtureDock(dock);
+    NSDictionary *migrated = NGDockDiagnostics(dock);
+    BOOL migratedOK = keptDuringGap && [stableGlass isEqual:migrated[@"glassIdentity"]] &&
+                      [migrated[@"active"] boolValue] && [migrated[@"backdropBelowNative"] boolValue] &&
+                      [migrated[@"glassAlpha"] doubleValue] > 0.99 && newMaterial.hidden &&
+                      oldMaterial.alpha > 0.99 && !oldMaterial.hidden;
+    [r check:migratedOK name:[prefix stringByAppendingString:@".background_replacement_preserves_glass"]
+       evidence:migrated];
+
+    // Real Dock hiding must still win, even inside the appearance guard.
+    dock.hidden = YES;
+    NGDockHandleBackgroundAlpha(dock, 0.0);
+    BOOL honoredHidden = [NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] < 0.01;
+    dock.hidden = NO;
+    NGDockHandleBackgroundAlpha(dock, 1.0);
+    // After a new theme event the finite guard must expire; ordinary background fades still work.
+    UITraitCollection *previous = dock.traitCollection;
     dock.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    [dock layoutIfNeeded];
-    NGPump(0.02);
+    NGDockWillChangeAppearance(dock, previous);
     NGRefreshFixtureDock(dock);
-    NSDictionary *darkDiag = NGDockDiagnostics(dock);
-    BOOL switchedDark = [[darkDiag[@"filterType"] description] hasPrefix:expectedDark];
-    dock.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
-    [dock layoutIfNeeded];
-    NGPump(0.02);
+    NGPump(1.02);
+    NGDockHandleBackgroundAlpha(dock, 0.35);
+    BOOL honoredFade = fabs([NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] - 0.35) < 0.01;
+    NGDockHandleBackgroundAlpha(dock, 0.0);
+    BOOL honoredZero = [NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] < 0.01;
+    NGDockHandleBackgroundAlpha(dock, 1.0);
+    [r check:honoredHidden && honoredFade && honoredZero
+        name:[prefix stringByAppendingString:@".theme_guard_preserves_legitimate_hide_and_expiry"]
+        evidence:@{@"dockHidden": @(honoredHidden), @"ordinaryFade": @(honoredFade), @"ordinaryZero": @(honoredZero)}];
+
+    // A final background-only hide must be handed off even without another setter call.
+    NGDockHandleBackgroundAlpha(dock, 1.0);
+    UITraitCollection *handoffPrevious = dock.traitCollection;
+    dock.overrideUserInterfaceStyle = handoffPrevious.userInterfaceStyle == UIUserInterfaceStyleDark
+        ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    NGDockWillChangeAppearance(dock, handoffPrevious);
     NGRefreshFixtureDock(dock);
-    NSDictionary *lightAgain = NGDockDiagnostics(dock);
-    BOOL switchedLight = [[lightAgain[@"filterType"] description] hasPrefix:expectedLight];
-    [r check:switchedDark && switchedLight name:[prefix stringByAppendingString:@".trait_change_switches_dark_filter"]
-       evidence:@{@"darkFilter": darkDiag[@"filterType"] ?: @"", @"lightFilter": lightAgain[@"filterType"] ?: @""}];
+    NGDockHandleBackgroundAlpha(dock, 0.0);
+    BOOL heldBeforeHandoff = [NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] > 0.99;
+    NGPump(1.02);
+    NSDictionary *handoffDiag = NGDockDiagnostics(dock);
+    CGFloat handedOffAlpha = -1.0;
+    BOOL handedOff = [handoffDiag[@"active"] boolValue] &&
+                    [handoffDiag[@"glassAlpha"] doubleValue] < 0.01 &&
+                    NGDockReadBackgroundAlpha(dock, &handedOffAlpha) && handedOffAlpha == 0.0;
+    [r check:heldBeforeHandoff && handedOff
+        name:[prefix stringByAppendingString:@".theme_guard_hands_off_pending_zero_without_setter"]
+        evidence:@{@"heldBeforeExpiry": @(heldBeforeHandoff), @"after": handoffDiag ?: @{}}];
+    NGDockHandleBackgroundAlpha(dock, 1.0);
 
     // Refresh idempotency
     NGRefreshFixtureDock(dock);

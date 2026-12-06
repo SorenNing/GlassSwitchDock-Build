@@ -4,6 +4,10 @@ Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdoc
 
 Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested 0.1.27 lighting adjustment below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
 
+## 0.1.28 — appearance-transition handoff
+
+Keep the live glass view and installed filter while the native Dock material is replaced. Dark/light rendering now reads the appearance bit already published with geometry, rather than replacing the filter route. A bounded one-second guard ignores only the outgoing native background crossfade during an actual appearance event; Dock/ancestor hiding still applies, and a weak, generation-checked one-shot completion applies the latest requested background alpha. No display-link, periodic polling or frame snapshot is added. The 0.1.27 optical renderer, shader, +60% fields, sampling and GPU passes are byte-for-byte unchanged. UIKit fixture regressions cover continuous alpha/layer identity and legitimate hiding, not a recording of a real SpringBoard transition; device verification remains necessary.
+
 ## 0.1.27 — requested lighting/shadow parameters +60%
 
 Multiply only the 11 previously listed scalar fields by 1.6: rim glow, specular intensity/focus, contour, lens light amount, lens fall strength, highlight brightness/saturation/offset and shadow sigma/extent. Both light/dark modes use the same multiplier. Zero-valued ring shadow remains zero. Blur, refraction, geometry, opacity, shader bytes, GPU passes, frame cadence, animation and performance optimizations are unchanged. The change intentionally alters the lighting; this version is not pixel-identical to unmodified 0.1.26. CPU tests compare all 1152 uniform bytes to an independently adjusted frozen baseline; GPU tests compare against a test-only expected renderer with the same explicit adjustment.

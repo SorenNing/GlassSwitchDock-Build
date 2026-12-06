@@ -13,8 +13,10 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-# Exact, sole production exception to the released-025 optical hashes. Never
+# Exact, sole optical exception to the released-025 renderer hashes. Never
 # regenerate baseline-025-optics.json from the adjusted production renderer.
+# Three lifecycle files retain their original hashes under lifecycle_files_027_to_028;
+# test_dock_appearance.py reverses only the explicit 027->028 hunks before hashing.
 LIGHT60_BLOCK = '''    // 0.1.27: user-requested +60% to the previously listed lighting/shadow parameters only.
     outParams->rimGlow *= 1.6f;
     outParams->specularIntensity *= 1.6f;
