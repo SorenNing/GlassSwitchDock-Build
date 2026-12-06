@@ -2,7 +2,11 @@
 
 Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdock` for in-place upgrades.
 
-Desktop Dock and Floating Dock retain the released 0.1.25 Theseus Clear appearance. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
+Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested 0.1.27 lighting adjustment below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
+
+## 0.1.27 — requested lighting/shadow parameters +60%
+
+Multiply only the 11 previously listed scalar fields by 1.6: rim glow, specular intensity/focus, contour, lens light amount, lens fall strength, highlight brightness/saturation/offset and shadow sigma/extent. Both light/dark modes use the same multiplier. Zero-valued ring shadow remains zero. Blur, refraction, geometry, opacity, shader bytes, GPU passes, frame cadence, animation and performance optimizations are unchanged. The change intentionally alters the lighting; this version is not pixel-identical to unmodified 0.1.26. CPU tests compare all 1152 uniform bytes to an independently adjusted frozen baseline; GPU tests compare against a test-only expected renderer with the same explicit adjustment.
 
 Production renders through a custom CABackdropLayer filter and the compositor's live GPU source texture. No UIKit screenshots, CPU pixel readback, polling timers or frame-rate throttling are added.
 

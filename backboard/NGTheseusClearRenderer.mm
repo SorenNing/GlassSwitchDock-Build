@@ -466,6 +466,18 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->glassTintBlue = simd_make_float4(0.0f, 0.0f, 0.3125f, -0.25f);
     outParams->bodyCurveInfo = simd_make_float4(0.0f, 0.0f, 1.0f, 0.0f);
     outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);
+    // 0.1.27: user-requested +60% to the previously listed lighting/shadow parameters only.
+    outParams->rimGlow *= 1.6f;
+    outParams->specularIntensity *= 1.6f;
+    outParams->specularFocus *= 1.6f;
+    outParams->lensContour *= 1.6f;
+    outParams->lensLight.x *= 1.6f;
+    outParams->lensFall.z *= 1.6f;
+    outParams->glassHighlight.x *= 1.6f;
+    outParams->glassHighlight.y *= 1.6f;
+    outParams->glassHighlight.z *= 1.6f;
+    outParams->glassShadow.z *= 1.6f;
+    outParams->glassShadow.w *= 1.6f;
 }
 
 BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
