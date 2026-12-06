@@ -384,6 +384,10 @@ void NGDockWillChangeAppearance(UIView *dock, UITraitCollection *previous) {
         binding.observedStyle == style) return;
     binding.observedStyle = style;
     if (binding.active && NGDockIsPresented(dock)) {
+        // Multiple trait callbacks can arrive during one transition. Preserve its
+        // original deadline and the most recent requested alpha instead of
+        // replacing the pending one-shot with a stale baseline alpha.
+        if (binding.appearance.alpha > 0.01 && CACurrentMediaTime() < binding.appearance.until) return;
         // Ignore only background-only crossfade requests during this appearance event.
         // Hiding/fading the Dock or an ancestor, disabling or backend-off still wins.
         binding.appearance = NGDockAppearanceBegin(CACurrentMediaTime(), binding.backgroundAlpha);

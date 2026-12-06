@@ -293,6 +293,13 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
     NGDockWillChangeAppearance(dock, handoffPrevious);
     NGRefreshFixtureDock(dock);
     NGDockHandleBackgroundAlpha(dock, 0.0);
+    // A second trait callback in the same transition must not replace the queued
+    // zero-alpha request with the guard's original visible-alpha baseline.
+    UITraitCollection *duplicatePrevious = dock.traitCollection;
+    dock.overrideUserInterfaceStyle = duplicatePrevious.userInterfaceStyle == UIUserInterfaceStyleDark
+        ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    NGDockWillChangeAppearance(dock, duplicatePrevious);
+    NGRefreshFixtureDock(dock);
     BOOL heldBeforeHandoff = [NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] > 0.99;
     NGPump(1.02);
     NSDictionary *handoffDiag = NGDockDiagnostics(dock);
