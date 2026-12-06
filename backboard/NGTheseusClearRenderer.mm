@@ -1,4 +1,5 @@
 #import "NGTheseusClearRenderer.h"
+#include "NGExactCache.h"
 #import <os/lock.h>
 #include <math.h>
 #include <string.h>
@@ -37,6 +38,27 @@ struct CachedWeights {
     id<MTLBuffer> buffer;
 };
 
+struct RenderUniformSet {
+    NGTheseusGlassParams glass;
+    int32_t detailRadius, coarseRadius;
+    float detailSigma, coarseSigma;
+};
+
+static RenderUniformSet BuildRenderUniformSet(const NGRenderUniformKey &key) {
+    RenderUniformSet value{};
+    NGTheseusComputeBlurSpec(key.blurScale, &value.detailRadius, &value.detailSigma,
+                            &value.coarseRadius, &value.coarseSigma);
+    NGTheseusBuildClearParams(key.width, key.height, key.radius, key.scale,
+                             key.isDark, key.continuousCapsule, true, &value.glass);
+    return value;
+}
+
+static NGExactCache<NGRenderUniformKey, RenderUniformSet, 4> gUniformCache;
+static PipelineSet gLastPipelines{};
+static id<MTLLibrary> gPipelineLibrary = nil;
+static MTLPixelFormat gLastScratchFormat = MTLPixelFormatInvalid;
+static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
+
 static os_unfair_lock gRenderLock = OS_UNFAIR_LOCK_INIT;
 static id<MTLDevice> gDevice = nil;
 static id<MTLLibrary> gEmbeddedLibrary = nil;
@@ -63,6 +85,10 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gQuadBuffer = nil;
     gClear1x1 = nil;
     gPipelinesByFormat = [NSMutableDictionary dictionary];
+    gUniformCache.clear();
+    gLastPipelines = {};
+    gPipelineLibrary = nil;
+    gLastScratchFormat = gLastDestFormat = MTLPixelFormatInvalid;
     if (!gTexturePool) gTexturePool = new std::vector<PooledTexture>();
     gTexturePool->clear();
     gPoolFrameSeq = 0;
@@ -126,6 +152,15 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
                                   MTLPixelFormat destFormat,
                                   PipelineSet *outSet) {
     if (!library || scratchFormat == MTLPixelFormatInvalid || destFormat == MTLPixelFormatInvalid) return false;
+    if (gPipelineLibrary != library) {
+        gPipelineLibrary = library;
+        gPipelinesByFormat = [NSMutableDictionary dictionary];
+        gLastPipelines = {};
+    }
+    if (gLastPipelines.composite && gLastScratchFormat == scratchFormat && gLastDestFormat == destFormat) {
+        *outSet = gLastPipelines;
+        return true;
+    }
     if (!gPipelinesByFormat) gPipelinesByFormat = [NSMutableDictionary dictionary];
 
     auto getBlur = [&](MTLPixelFormat fmt) -> NSArray * {
@@ -183,6 +218,9 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     outSet->blurH = blurPair[0];
     outSet->blurV = blurPair[1];
     outSet->composite = comp;
+    gLastPipelines = *outSet;
+    gLastScratchFormat = scratchFormat;
+    gLastDestFormat = destFormat;
     return true;
 }
 
@@ -471,9 +509,10 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     float blurScaleY = (float)blurH / (float)srcH;
     float blurPixelsPerPoint = pixelsPerPoint * 0.5f * (blurScaleX + blurScaleY);
 
+    const NGRenderUniformKey uniformKey{vpW, vpH, radiusPt, pixelsPerPoint,
+                                        blurPixelsPerPoint, isDark, continuousCapsule};
+    RenderUniformSet uniforms{};
     int32_t detailRadius = 1, coarseRadius = 1;
-    float detailSigmaPx = 1.0f, coarseSigmaPx = 1.0f;
-    NGTheseusComputeBlurSpec(blurPixelsPerPoint, &detailRadius, &detailSigmaPx, &coarseRadius, &coarseSigmaPx);
 
     MTLPixelFormat destFormat = destinationTexture.pixelFormat;
     MTLPixelFormat scratchFormat = destFormat;
@@ -507,8 +546,11 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
             for (auto &slot : *gTexturePool) if (slot.texture == scratchA) { slot.inUse = false; break; }
             return NO;
         }
-        detailWeights = WeightsBufferLocked(device, detailRadius, detailSigmaPx);
-        coarseWeights = WeightsBufferLocked(device, coarseRadius, coarseSigmaPx);
+        uniforms = gUniformCache.get(uniformKey, BuildRenderUniformSet);
+        detailRadius = uniforms.detailRadius;
+        coarseRadius = uniforms.coarseRadius;
+        detailWeights = WeightsBufferLocked(device, detailRadius, uniforms.detailSigma);
+        coarseWeights = WeightsBufferLocked(device, coarseRadius, uniforms.coarseSigma);
         detailTex = CheckoutScratchLocked(device, blurW, blurH, scratchFormat);
         coarseTex = CheckoutScratchLocked(device, blurW, blurH, scratchFormat);
         if (!detailWeights || !coarseWeights || !detailTex || !coarseTex) {
@@ -534,8 +576,7 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     EncodeBlurPass(commandBuffer, pipes.blurH, quadBuffer, scratchA, coarseTex, coarseWeights, coarseRadius);
 
     // Pass 5: original TheseusShaders.metal glassRenderFragment into QuartzCore destination
-    NGTheseusGlassParams params;
-    NGTheseusBuildClearParams(vpW, vpH, radiusPt, pixelsPerPoint, isDark, continuousCapsule, true, &params);
+    const NGTheseusGlassParams &params = uniforms.glass;
     NGTheseusMergeShape mergeShapes[8];
     memset(mergeShapes, 0, sizeof(mergeShapes));
 
@@ -575,6 +616,10 @@ void NGTheseusRendererShutdown(void) {
     gQuadBuffer = nil;
     gClear1x1 = nil;
     gPipelinesByFormat = nil;
+    gUniformCache.clear();
+    gLastPipelines = {};
+    gPipelineLibrary = nil;
+    gLastScratchFormat = gLastDestFormat = MTLPixelFormatInvalid;
     if (gTexturePool) gTexturePool->clear();
     if (gWeightsCache) gWeightsCache->clear();
     gPoolFrameSeq = 0;

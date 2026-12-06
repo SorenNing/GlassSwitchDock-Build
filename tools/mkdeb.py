@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import lzma
 import os
 from pathlib import Path
 import tarfile
@@ -18,7 +19,7 @@ def ar_member(name, data, epoch):
     return header + data + (b'\n' if len(data) % 2 else b'')
 
 
-def archive(root, paths, epoch):
+def archive(root, paths, epoch, compression='gzip'):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode='w', format=tarfile.USTAR_FORMAT) as tar:
         for p in paths:
@@ -38,6 +39,19 @@ def archive(root, paths, epoch):
                     tar.addfile(ti, f)
             else:
                 tar.addfile(ti)
+    if compression == 'xz':
+        # Full-strength lossless compression. One MiB dictionary exceeds this
+        # package's payload and bounds installer memory; installed bytes do not change.
+        raw = data.getvalue()
+        packed = lzma.compress(raw, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64,
+                               filters=[{'id': lzma.FILTER_LZMA2,
+                                         'preset': 9 | lzma.PRESET_EXTREME,
+                                         'dict_size': 1 << 20}])
+        if lzma.decompress(packed) != raw:
+            raise ValueError('XZ lossless roundtrip failed')
+        return packed
+    if compression != 'gzip':
+        raise ValueError('Unsupported archive compression')
     out = io.BytesIO()
     with gzip.GzipFile(fileobj=out, mode='wb', mtime=epoch, filename='') as gz:
         gz.write(data.getvalue())
@@ -62,14 +76,14 @@ def build(stage, output, epoch=0):
     contents = b'!<arch>\n'
     for name, data in [('debian-binary', b'2.0\n'),
                        ('control.tar.gz', archive(control, sorted(control.iterdir()), epoch)),
-                       ('data.tar.gz', archive(stage, payload, epoch))]:
+                       ('data.tar.xz', archive(stage, payload, epoch, 'xz'))]:
         contents += ar_member(name, data, epoch)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(output.suffix + '.tmp')
     temporary.write_bytes(contents)
     temporary.replace(output)
     return {'file': output.name, 'bytes': len(contents), 'sha256': hashlib.sha256(contents).hexdigest(),
-            'format': 'ar/debian2.0+ustar+gzip', 'source_date_epoch': epoch}
+            'format': 'ar/debian2.0+ustar+gzip-control+xz9e-data', 'source_date_epoch': epoch}
 
 
 if __name__ == '__main__':

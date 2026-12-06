@@ -1,8 +1,10 @@
-# Dock-only build contract
+# Exact-output Dock build contract
 
-- Scope: Theseus Clear desktop Dock glass only. No Glassify, UISwitch replacement, switch hooks or switch-specific test code.
-- Build source set: 32 retained Theseus Swift implementation files plus two project Swift bridges; only the original Theseus Metal resource is packaged.
-- Vendor manifest covers the retained Theseus subset and verifies hashes. The removed Switch vendor source is not compiled; the original slider feather constant was inlined to remove that source dependency.
-- Preferences contain exactly one persisted key: `enabledDock`; one PreferenceLoader entry remains.
-- Simulator harness retains Theseus Metal resource, Dock rendering, wallpaper capture, lifecycle and icon hit-testing checks.
-- Native build/simulator requires macOS/Xcode. Portable checks are not hardware proof.
+- Scope: Theseus Clear desktop/Floating Dock only; no switch replacement or new settings.
+- Frontend: SpringBoard-only CABackdropLayer bridge. Backend: backboardd-only Metal renderer.
+- Visual baseline: released 0.1.25, commit e51729f3125251e4ebcd316a5bcbb5a921c2f6c1. Do not change shader, blur resolution, optical values, pass order, blend state, opacity, frame cadence or animation callbacks.
+- All Vendor files and copyright/license notices remain unchanged. The retained 32 Swift files and two bridges are for the original renderer comparison harness, not production screenshot capture.
+- Persisted key/domain/upgrade identity remain `enabledDock` / `com.ning.glassswitchdock`.
+- Author and Maintainer are Ning; user-visible plugin/PreferenceLoader title is exactly 液态dock.
+- Compression changes only the Debian archive representation, never installed payload bytes or signatures. Require deterministic bytes, raw USTAR equality and a real dpkg roundtrip when available.
+- Portable CPU checks and simulator UIKit/Metal checks are distinct. Hardware thermal/FPS results require device verification.

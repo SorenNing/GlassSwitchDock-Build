@@ -11,13 +11,13 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>GlassSwitchDock</string>
+	<string>液态dock</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.25</string>
+	<string>0.1.26</string>
 	<key>CFBundleVersion</key>
-	<string>0.1.25</string>
+	<string>0.1.26</string>
 	<key>NSPrincipalClass</key>
 	<string>NGRootListController</string>
 </dict>

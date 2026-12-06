@@ -13,8 +13,7 @@
 #include <sys/sysctl.h>
 #include <time.h>
 #include <unistd.h>
-#include <unordered_map>
-#include <unordered_set>
+#include "NGBackboardRouteTable.h"
 
 namespace {
 
@@ -41,7 +40,7 @@ struct IdentityProbeRecord {
 static_assert(sizeof(IdentityProbeRecord) == 24, "IdentityProbeRecord size");
 
 static NGBackboardResolvedSymbols gSymbols{};
-static os_unfair_lock gRouteLock = OS_UNFAIR_LOCK_INIT;
+static NGBackboardRouteTable gRoutes;
 static bool gInstalled = false;
 static bool gHooksAttempted = false;
 static bool gHooksInstalled = false;
@@ -52,16 +51,6 @@ static NGGaussianRender13Fn gPreviousRender13 = nullptr;
 static NGGaussianRender14Fn gPreviousRender14 = nullptr;
 static NGHookFn gHookFn = nullptr;
 static int gReadyToken = -1;
-
-static std::unordered_map<uint32_t, NGBackboardRoute> &RouteMap(void) {
-    static auto *map = new std::unordered_map<uint32_t, NGBackboardRoute>();
-    return *map;
-}
-
-static std::unordered_set<uint32_t> &RegisteredAtoms(void) {
-    static auto *set = new std::unordered_set<uint32_t>();
-    return *set;
-}
 
 static void RegisterFilters(void);
 
@@ -186,21 +175,12 @@ static uint32_t ReadFilterAtom(void *filter) {
 }
 
 static bool IsOurFilter(void *filter) {
-    uint32_t atom = ReadFilterAtom(filter);
-    os_unfair_lock_lock(&gRouteLock);
-    bool found = RegisteredAtoms().find(atom) != RegisteredAtoms().end();
-    os_unfair_lock_unlock(&gRouteLock);
-    return found;
+    return gRoutes.lookup(ReadFilterAtom(filter));
 }
 
 static bool LookupRoute(uint32_t atom, NGBackboardRoute *outRoute) {
     if (!outRoute) return false;
-    os_unfair_lock_lock(&gRouteLock);
-    auto it = RouteMap().find(atom);
-    bool ok = (it != RouteMap().end());
-    if (ok) *outRoute = it->second;
-    os_unfair_lock_unlock(&gRouteLock);
-    return ok;
+    return gRoutes.lookup(atom, &outRoute->isFloating, &outRoute->isDark);
 }
 
 static uintptr_t HookedIdentity(void *self, void *filter) {
@@ -273,10 +253,8 @@ static void AddFilterName(const char *name, const void *descriptor, NGBackboardR
     if (!name || !descriptor || !gSymbols.internAtom || !gSymbols.addFilter) return;
     uint32_t atom = gSymbols.internAtom(name);
     if (!atom) return;
-    os_unfair_lock_lock(&gRouteLock);
-    RouteMap()[atom] = route;
-    bool isNew = RegisteredAtoms().insert(atom).second;
-    os_unfair_lock_unlock(&gRouteLock);
+    bool isNew = false;
+    if (!gRoutes.insert(atom, route.isFloating, route.isDark, &isNew)) return;
     if (isNew) gSymbols.addFilter(atom, descriptor);
 }
 

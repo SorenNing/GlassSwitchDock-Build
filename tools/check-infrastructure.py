@@ -51,11 +51,11 @@ def tests():
         a,b = mkdeb.build(stage,p1,0),mkdeb.build(stage,p2,0)
         assert a['sha256'] == b['sha256']
         ar = ar_read(p1)
-        files, meta = tar_read(ar['data.tar.gz'])
+        files, meta = tar_read(ar['data.tar.xz'])
         assert len(files) == 1 and next(iter(files)).endswith('default.metallib')
         ctl, _ = tar_read(ar['control.tar.gz'])
         assert set(ctl) == {'control','postinst','md5sums'}
-        passed += ['deterministic ar/gzip/USTAR bytes', 'long nested resource path USTAR prefix', 'control md5sums coverage']
+        passed += ['deterministic ar/gzip-control/xz-data/USTAR bytes', 'long nested resource path USTAR prefix', 'control md5sums coverage']
         bad = root/'bad.deb'; bad.write_bytes(p1.read_bytes()+b'garbage')
         rejects(lambda: ar_read(bad)); passed.append('trailing ar data rejected')
         evil = io.BytesIO()

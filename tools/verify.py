@@ -4,6 +4,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import lzma
 import json
 from pathlib import Path, PurePosixPath
 import platform
@@ -39,13 +40,14 @@ def ar_read(path):
         members[name] = data[off+60:off+60+size]
         off += 60 + size + (size % 2)
     require(off == len(data), 'Trailing ar data')
-    require(list(members) == ['debian-binary', 'control.tar.gz', 'data.tar.gz'], 'Unexpected ar members')
+    require(list(members) in (['debian-binary', 'control.tar.gz', 'data.tar.xz'],
+                              ['debian-binary', 'control.tar.gz', 'data.tar.gz']), 'Unexpected ar members')
     require(members['debian-binary'] == b'2.0\n', 'Wrong Debian version')
     return members
 
 
 def tar_read(data):
-    raw = gzip.decompress(data)
+    raw = lzma.decompress(data, memlimit=16 << 20) if data.startswith(b'\xfd7zXZ\x00') else gzip.decompress(data)
     off = 0
     while off+512 <= len(raw) and raw[off:off+512] != b'\0'*512:
         head = raw[off:off+512]
@@ -145,7 +147,7 @@ def verify(path, arch, native=True):
     base = prefix+'/' if prefix else ''
     ar = ar_read(path)
     ctl, control_members = tar_read(ar['control.tar.gz'])
-    files, members = tar_read(ar['data.tar.gz'])
+    files, members = tar_read(ar['data.tar.xz'] if 'data.tar.xz' in ar else ar['data.tar.gz'])
     require(set(ctl) == {'control', 'postinst', 'md5sums'}, 'Unexpected maintainer scripts/control members')
     control = dict(line.split(': ', 1) for line in ctl['control'].decode().splitlines() if ': ' in line)
     expected = {'Package': CONFIG['package'], 'Version': CONFIG['version'], 'Name': CONFIG['name'],

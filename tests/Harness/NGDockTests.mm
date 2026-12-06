@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <vector>
 
+extern "C" BOOL NGBaseline025RenderToDestination(id<MTLDevice>, id<MTLLibrary>, id<MTLCommandBuffer>,
+                                                 id<MTLTexture>, id<MTLTexture>, const NGDockGeometryState *, bool);
+extern "C" void NGBaseline025RendererShutdown(void);
+
 static uint64_t NGHashBytes(const uint8_t *bytes, size_t count) {
     uint64_t h = 14695981039346656037ULL;
     for (size_t i = 0; i < count; ++i) h = (h ^ bytes[i]) * 1099511628211ULL;
@@ -390,6 +394,39 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         if (!ok || cb.status != MTLCommandBufferStatusCompleted) stressOK = NO;
     }
     [r check:stressOK name:@"backboard.gpu.pool_stress_12_frames" evidence:@{@"frames": @12, @"multiSize": @YES, @"passed": @(stressOK)}];
+
+    // Exact released-0.1.25 versus optimized renderer; non-flat inputs, both
+    // themes/shapes, scale/size changes, padding and cache hit/eviction paths.
+    BOOL exact025 = YES;
+    uint64_t comparedBytes = 0, differentBytes = 0;
+    for (unsigned i = 0; i < 12; ++i) {
+        NSUInteger ew = (i % 3 == 0) ? 760 : 1074;
+        NSUInteger eh = (i % 3 == 0) ? 184 : 264;
+        if (i == 8) { ew = 761; eh = 185; }
+        NSUInteger pad = (i % 4 == 0) ? 32 : 0;
+        id<MTLTexture> input = NGMakeBackdropTexture(device, ew, eh, (i % 2) == 0);
+        id<MTLTexture> current = NGMakeDestinationTexture(device, ew + pad, eh + pad);
+        id<MTLTexture> baseline = NGMakeDestinationTexture(device, ew + pad, eh + pad);
+        float scaleNow = (i % 3 == 0) ? 2.0f : 3.0f;
+        BOOL capsule = (i % 3 == 1);
+        NGDockGeometryState stateNow = {ew / scaleNow, eh / scaleNow,
+            capsule ? eh / scaleNow * 0.5f : 30.0f, scaleNow, bool(i & 1), bool(capsule), true};
+        id<MTLCommandBuffer> comparison = [queue commandBuffer];
+        BOOL oldOK = NGBaseline025RenderToDestination(device, library, comparison, input, baseline, &stateNow, (i & 1));
+        BOOL newOK = NGTheseusRenderToDestination(device, library, comparison, input, current, &stateNow, (i & 1));
+        [comparison commit];
+        [comparison waitUntilCompleted];
+        if (!oldOK || !newOK || comparison.status != MTLCommandBufferStatusCompleted) { exact025 = NO; continue; }
+        auto before = NGReadTextureBGRA(baseline);
+        auto after = NGReadTextureBGRA(current);
+        if (before.size() != after.size()) { exact025 = NO; continue; }
+        comparedBytes += before.size();
+        for (size_t j = 0; j < before.size(); ++j) if (before[j] != after[j]) ++differentBytes;
+    }
+    NGBaseline025RendererShutdown();
+    [r check:exact025 && comparedBytes > 0 && differentBytes == 0
+        name:@"backboard.gpu.released025_byte_exact_12_scenes"
+        evidence:@{@"scenes": @12, @"comparedBytes": @(comparedBytes), @"differentBytes": @(differentBytes)}];
 
     // Parity verification against original unmodified NGClearDockView (TheseusView)
     Class clearCls = NSClassFromString(@"NGClearDockView");
