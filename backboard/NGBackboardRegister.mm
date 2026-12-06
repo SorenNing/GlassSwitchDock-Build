@@ -74,6 +74,7 @@ static void PublishReadyState(uint64_t readyState, bool postSafeMode) {
     }
     if (gReadyToken >= 0) {
         notify_set_state(gReadyToken, readyState);
+        notify_post(NG_DOCK_BACKBOARD_READY_STATE);
     }
     CFStringRef note = postSafeMode ? CFSTR(NG_DOCK_BACKBOARD_SAFEMODE_NOTIFY)
                                     : CFSTR(NG_DOCK_BACKBOARD_READY_NOTIFY);

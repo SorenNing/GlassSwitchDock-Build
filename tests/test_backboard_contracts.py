@@ -32,9 +32,19 @@ class BackboardContracts(unittest.TestCase):
     def test_backboard_render_validates_surfaces_and_stops_encoders(self):
         rnd = (ROOT / 'backboard/NGBackboardRender.mm').read_text()
         self.assertIn('DimensionMatches', rnd)
+        self.assertIn('notify_check', rnd)
         self.assertIn('stopEncoders', rnd)
         self.assertIn('NGTheseusRenderToDestination', rnd)
         self.assertIn('MTLTextureUsageRenderTarget', rnd)
+
+    def test_backboard_renderer_uses_half_res_blur_and_lru_pool(self):
+        src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        self.assertIn('blurW', src)
+        self.assertIn('blurH', src)
+        self.assertIn('blurPixelsPerPoint', src)
+        self.assertIn('lastUsedFrame', src)
+        self.assertIn('CheckinScratchTriple', src)
+        self.assertIn('dstTex.width', src)
 
     def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):
         res = (ROOT / 'backboard/NGBackboardResolver.mm').read_text()

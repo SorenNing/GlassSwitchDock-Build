@@ -130,20 +130,64 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
                    [diag[@"backdropBelowNative"] boolValue];
     [r check:mounted name:[prefix stringByAppendingString:@".zero_sampling_cabackdrop_mounted"] evidence:diag];
 
-    // Native setBackgroundAlpha: must forward alpha to glass without ever re-exposing native MTMaterialView blur
+    // Native setBackgroundAlpha: must forward alpha to glass without ever re-exposing native MTMaterialView blur,
+    // and NGDockReadBackgroundAlpha must report true tracked alpha so SpringBoard save/restore never latches 0.0.
     BOOL interceptedFade = NGDockHandleBackgroundAlpha(dock, 0.35);
+    CGFloat readFade = -1.0;
+    BOOL readFadeOK = NGDockReadBackgroundAlpha(dock, &readFade) && fabs(readFade - 0.35) < 0.01;
     NSDictionary *fadeDiag = NGDockDiagnostics(dock);
-    BOOL fadeOK = interceptedFade && dock.backgroundView.hidden && dock.backgroundView.alpha == 0.0 &&
+    BOOL fadeOK = interceptedFade && readFadeOK && dock.backgroundView.hidden && dock.backgroundView.alpha == 0.0 &&
                   fabs([fadeDiag[@"glassAlpha"] doubleValue] - 0.35) < 0.01 &&
+                  ![fadeDiag[@"glassHidden"] boolValue] &&
                   [fadeDiag[@"backdropBelowNative"] boolValue];
     BOOL interceptedFull = NGDockHandleBackgroundAlpha(dock, 1.0);
+    CGFloat readFull = -1.0;
+    BOOL readFullOK = NGDockReadBackgroundAlpha(dock, &readFull) && fabs(readFull - 1.0) < 0.01;
     NSDictionary *fullDiag = NGDockDiagnostics(dock);
-    BOOL fullOK = interceptedFull && dock.backgroundView.hidden && dock.backgroundView.alpha == 0.0 &&
+    BOOL fullOK = interceptedFull && readFullOK && dock.backgroundView.hidden && dock.backgroundView.alpha == 0.0 &&
                   [fullDiag[@"glassAlpha"] doubleValue] > 0.99 &&
                   ![fullDiag[@"glassHidden"] boolValue] &&
                   [fullDiag[@"backdropBelowNative"] boolValue];
     [r check:fadeOK && fullOK name:[prefix stringByAppendingString:@".background_alpha_intercepted_without_native_bleed"]
        evidence:@{@"fade": fadeDiag ?: @{}, @"full": fullDiag ?: @{}}];
+
+    // Transient detach / zero-bounds / fade-to-zero must never tear down or leave glass permanently vanished.
+    NGDockHandleBackgroundAlpha(dock, 0.0);
+    [dock removeFromSuperview];
+    NGRefreshFixtureDock(dock);
+    BOOL stayedBoundDuringDetach = [NGDockDiagnostics(dock)[@"bound"] boolValue];
+    [root addSubview:dock];
+    CGRect savedBgBounds = dock.backgroundView.bounds;
+    dock.backgroundView.bounds = CGRectZero;
+    NGRefreshFixtureDock(dock);
+    dock.backgroundView.bounds = savedBgBounds;
+    NGDockHandleBackgroundAlpha(dock, 1.0);
+    NGRefreshFixtureDock(dock);
+    NSDictionary *reattachDiag = NGDockDiagnostics(dock);
+    BOOL reattachOK = stayedBoundDuringDetach &&
+                      [reattachDiag[@"active"] boolValue] &&
+                      ![reattachDiag[@"glassHidden"] boolValue] &&
+                      [reattachDiag[@"glassAlpha"] doubleValue] > 0.99 &&
+                      [reattachDiag[@"nativeHidden"] boolValue] &&
+                      [reattachDiag[@"nativeAlpha"] doubleValue] == 0.0;
+    [r check:reattachOK name:[prefix stringByAppendingString:@".transient_detach_recovers_without_vanish"]
+       evidence:@{@"stayedBoundDuringDetach": @(stayedBoundDuringDetach), @"after": reattachDiag ?: @{}}];
+
+    // Binding while native backgroundView.hidden is temporarily YES must never hide the glass backdrop.
+    SBDockView *hiddenStartDock = [[dockClass alloc] initWithFrame:CGRectMake(16, 330, 358, 88)];
+    hiddenStartDock.backgroundView.hidden = YES;
+    hiddenStartDock.backgroundView.layer.cornerRadius = isFloating ? 44.0 : 30.0;
+    [root addSubview:hiddenStartDock];
+    NGRefreshFixtureDock(hiddenStartDock);
+    NSDictionary *hiddenStartDiag = NGDockDiagnostics(hiddenStartDock);
+    BOOL hiddenStartOK = [hiddenStartDiag[@"active"] boolValue] &&
+                         ![hiddenStartDiag[@"glassHidden"] boolValue] &&
+                         [hiddenStartDiag[@"glassAlpha"] doubleValue] > 0.99 &&
+                         [hiddenStartDiag[@"nativeHidden"] boolValue];
+    [r check:hiddenStartOK name:[prefix stringByAppendingString:@".hidden_at_bind_never_hides_glass"]
+       evidence:hiddenStartDiag ?: @{}];
+    NGRemoveDock(hiddenStartDock);
+    [hiddenStartDock removeFromSuperview];
 
     UIView *glassView = nil;
     NSUInteger glassCount = 0;
@@ -312,8 +356,8 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         name:@"backboard.gpu.dark_mode_renders"
     evidence:@{@"file": fDark, @"centerAlpha": @(darkPx[cIdx + 3]), @"checksum": [NSString stringWithFormat:@"%llu", (unsigned long long)NGHashBytes(darkPx.data(), darkPx.size())]}];
 
-    // Padded destination check (QuartzCore alignment: dst = src + 32x16)
-    const NSUInteger padW = wPx + 32, padH = hPx + 16;
+    // Padded destination check (QuartzCore tile alignment: dst = src + 96x32)
+    const NSUInteger padW = wPx + 96, padH = hPx + 32;
     id<MTLTexture> padDst = NGMakeDestinationTexture(device, padW, padH);
     id<MTLCommandBuffer> cbPad = [queue commandBuffer];
     BOOL okPad = NGTheseusRenderToDestination(device, library, cbPad, whiteSrc, padDst, &dockGeo, false);
@@ -326,17 +370,26 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         name:@"backboard.gpu.padded_destination_centered_viewport"
     evidence:@{@"centerAlpha": @(padPx[padCenter + 3]), @"marginAlpha": @(padPx[padMargin + 3])}];
 
-    // Pool stress test: 12 consecutive frames
+    // Pool stress test: 12 consecutive frames alternating Dock and Floating Dock sizes (verifies LRU pool reuse)
     BOOL stressOK = YES;
-    id<MTLTexture> stressDst = NGMakeDestinationTexture(device, wPx, hPx);
+    id<MTLTexture> stressDstA = NGMakeDestinationTexture(device, wPx, hPx);
+    const NSUInteger altW = 760, altH = 184;
+    id<MTLTexture> altSrc = NGMakeBackdropTexture(device, altW, altH, YES);
+    id<MTLTexture> stressDstB = NGMakeDestinationTexture(device, altW, altH);
+    NGDockGeometryState altGeo = { altW / scale, altH / scale, 46.0f, scale, true, true, true };
     for (int i = 0; i < 12; ++i) {
         id<MTLCommandBuffer> cb = [queue commandBuffer];
-        BOOL ok = NGTheseusRenderToDestination(device, library, cb, (i % 2 == 0) ? blueSrc : whiteSrc, stressDst, &floatGeo, (i % 3 == 0));
+        BOOL useAlt = (i % 2 == 1);
+        BOOL ok = NGTheseusRenderToDestination(device, library, cb,
+                                               useAlt ? altSrc : ((i % 4 == 0) ? blueSrc : whiteSrc),
+                                               useAlt ? stressDstB : stressDstA,
+                                               useAlt ? &altGeo : &floatGeo,
+                                               (i % 3 == 0));
         [cb commit];
         [cb waitUntilCompleted];
         if (!ok || cb.status != MTLCommandBufferStatusCompleted) stressOK = NO;
     }
-    [r check:stressOK name:@"backboard.gpu.pool_stress_12_frames" evidence:@{@"frames": @12, @"passed": @(stressOK)}];
+    [r check:stressOK name:@"backboard.gpu.pool_stress_12_frames" evidence:@{@"frames": @12, @"multiSize": @YES, @"passed": @(stressOK)}];
 
     // Parity verification against original unmodified NGClearDockView (TheseusView)
     Class clearCls = NSClassFromString(@"NGClearDockView");

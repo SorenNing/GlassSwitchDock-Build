@@ -12,6 +12,8 @@ static bool gConfigured = false;
 static os_unfair_lock gNotifyLock = OS_UNFAIR_LOCK_INIT;
 static int gStateTokens[2] = {-1, -1};
 static bool gStateRegistered[2] = {false, false};
+static bool gHasCachedGeometry[2] = {false, false};
+static NGDockGeometryState gCachedGeometry[2] = {};
 
 struct RenderCall {
     void *self;
@@ -44,7 +46,10 @@ static id ReadObjCField(const void *base, ptrdiff_t offset) {
 }
 
 static bool DimensionMatches(NSUInteger source, NSUInteger destination) {
-    return destination >= source ? (destination - source <= 64) : (source - destination <= 8);
+    if (source < 2 || destination < 2) return false;
+    return destination >= source
+        ? ((destination - source <= 192) && (destination <= source * 2))
+        : (source - destination <= 64);
 }
 
 static NGDockGeometryState ReadDockGeometry(bool isFloating) {
@@ -57,14 +62,32 @@ static NGDockGeometryState ReadDockGeometry(bool isFloating) {
         if (notify_register_check(kSlotNames[slot], &token) == NOTIFY_STATUS_OK) {
             gStateTokens[slot] = token;
             gStateRegistered[slot] = true;
+            gHasCachedGeometry[slot] = false;
         }
     }
     int token = gStateRegistered[slot] ? gStateTokens[slot] : -1;
+    if (token < 0) {
+        os_unfair_lock_unlock(&gNotifyLock);
+        return empty;
+    }
+    int changed = 0;
+    if (gHasCachedGeometry[slot] &&
+        notify_check(token, &changed) == NOTIFY_STATUS_OK &&
+        changed == 0) {
+        NGDockGeometryState cached = gCachedGeometry[slot];
+        os_unfair_lock_unlock(&gNotifyLock);
+        return cached;
+    }
     os_unfair_lock_unlock(&gNotifyLock);
-    if (token < 0) return empty;
+
     uint64_t packed = 0;
     if (notify_get_state(token, &packed) != NOTIFY_STATUS_OK) return empty;
-    return NGDockUnpackGeometryState(packed);
+    NGDockGeometryState decoded = NGDockUnpackGeometryState(packed);
+    os_unfair_lock_lock(&gNotifyLock);
+    gCachedGeometry[slot] = decoded;
+    gHasCachedGeometry[slot] = true;
+    os_unfair_lock_unlock(&gNotifyLock);
+    return decoded;
 }
 
 static void RunStockPass(const RenderCall &a) {
@@ -176,6 +199,7 @@ void NGBackboardRenderShutdown(void) {
         if (gStateRegistered[i] && gStateTokens[i] >= 0) notify_cancel(gStateTokens[i]);
         gStateRegistered[i] = false;
         gStateTokens[i] = -1;
+        gHasCachedGeometry[i] = false;
     }
     os_unfair_lock_unlock(&gNotifyLock);
     NGTheseusRendererShutdown();
