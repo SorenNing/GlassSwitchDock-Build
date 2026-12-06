@@ -106,7 +106,7 @@ static void NGRunIPCTests(NGRecorder *r) {
        evidence:@{@"zero": @(rejZero), @"magic": @(rejMagic), @"empty": @(rejEmpty)}];
 }
 
-static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockClass) {
+static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockClass, dispatch_block_t completion) {
     NSString *clsName = NSStringFromClass(dockClass);
     BOOL isFloating = [clsName containsString:@"Floating"];
     NSString *prefix = [NSString stringWithFormat:@"dock.%@.theseusClear", clsName];
@@ -301,15 +301,22 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
     NGDockWillChangeAppearance(dock, duplicatePrevious);
     NGRefreshFixtureDock(dock);
     BOOL heldBeforeHandoff = [NGDockDiagnostics(dock)[@"glassAlpha"] doubleValue] > 0.99;
-    NGPump(1.02);
+    // Return to the main queue: nested NSRunLoop pumping cannot re-enter a
+    // main-queue dispatch block to execute the production dispatch_after.
+    // Keep the same 1.02s deadline and all original handoff assertions.
+    CFTimeInterval handoffStarted = CACurrentMediaTime();
+    __block BOOL mainQueueYielded = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ mainQueueYielded = YES; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.02 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     NSDictionary *handoffDiag = NGDockDiagnostics(dock);
     CGFloat handedOffAlpha = -1.0;
     BOOL handedOff = [handoffDiag[@"active"] boolValue] &&
                     [handoffDiag[@"glassAlpha"] doubleValue] < 0.01 &&
                     NGDockReadBackgroundAlpha(dock, &handedOffAlpha) && handedOffAlpha == 0.0;
-    [r check:heldBeforeHandoff && handedOff
+    [r check:heldBeforeHandoff && handedOff && mainQueueYielded
         name:[prefix stringByAppendingString:@".theme_guard_hands_off_pending_zero_without_setter"]
-        evidence:@{@"heldBeforeExpiry": @(heldBeforeHandoff), @"after": handoffDiag ?: @{}}];
+        evidence:@{@"heldBeforeExpiry": @(heldBeforeHandoff), @"mainQueueYielded": @(mainQueueYielded),
+                   @"elapsed": @(CACurrentMediaTime() - handoffStarted), @"after": handoffDiag ?: @{}}];
     NGDockHandleBackgroundAlpha(dock, 1.0);
 
     // Refresh idempotency
@@ -339,6 +346,8 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
 
     [dock removeFromSuperview];
     NGWritePreferences(YES);
+    completion();
+    });
 }
 
 static void NGWaitForOrigSnapshot(UIView *origGlass, NSString *pngPath, CFTimeInterval deadline,
@@ -618,7 +627,9 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
 
 void NGRunDockTests(NGRecorder *recorder, UIView *root, dispatch_block_t completion) {
     NGRunIPCTests(recorder);
-    NGRunDockLifecycleForClass(recorder, root, SBDockView.class);
-    NGRunDockLifecycleForClass(recorder, root, SBFloatingDockPlatterView.class);
-    NGRunBackboardMetalTests(recorder, root, completion);
+    NGRunDockLifecycleForClass(recorder, root, SBDockView.class, ^{
+        NGRunDockLifecycleForClass(recorder, root, SBFloatingDockPlatterView.class, ^{
+            NGRunBackboardMetalTests(recorder, root, completion);
+        });
+    });
 }

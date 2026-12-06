@@ -156,6 +156,18 @@ int main() {
         self.assertNotIn('NSTimer', begin)
         self.assertNotIn('dispatch_source_create', begin)
 
+    def test_handoff_wait_yields_main_queue_without_weakening_assertions(self):
+        source = (ROOT / 'tests/Harness/NGDockTests.mm').read_text()
+        wait = source[source.index('    BOOL heldBeforeHandoff'):source.index('    // Refresh idempotency')]
+        self.assertNotIn('NGPump(', wait)
+        self.assertIn('1.02 * NSEC_PER_SEC', wait)
+        self.assertIn('dispatch_after(', wait)
+        self.assertIn('heldBeforeHandoff && handedOff && mainQueueYielded', wait)
+        self.assertIn('NGDockReadBackgroundAlpha(dock, &handedOffAlpha) && handedOffAlpha == 0.0', wait)
+        self.assertIn('[handoffDiag[@"glassAlpha"] doubleValue] < 0.01', wait)
+        self.assertIn('SBDockView.class, ^{', source)
+        self.assertIn('SBFloatingDockPlatterView.class, ^{', source)
+
 
 if __name__ == '__main__':
     unittest.main()
