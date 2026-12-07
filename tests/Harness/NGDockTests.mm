@@ -536,6 +536,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     BOOL exact029 = YES;
     unsigned comparedScenes = 0;
     uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0, darkerPixels = 0;
+    NSDictionary *firstMismatch = nil;
     unsigned sharpScenes = 0;
     double minSharpContrast = 255.0;
     for (unsigned i = 0; i < 12; ++i) {
@@ -567,7 +568,21 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         ++comparedScenes;
         comparedBytes += expectedPixels.size();
         for (size_t j = 0; j < expectedPixels.size(); ++j) {
-            if (expectedPixels[j] != actualPixels[j]) ++differentBytes;
+            if (expectedPixels[j] != actualPixels[j]) {
+                ++differentBytes;
+                if (!firstMismatch) {
+                    size_t pIdx = j / 4;
+                    size_t pxX = pIdx % current.width;
+                    size_t pxY = pIdx / current.width;
+                    size_t base = pIdx * 4;
+                    firstMismatch = @{
+                        @"scene": @(i), @"width": @(current.width), @"height": @(current.height),
+                        @"x": @(pxX), @"y": @(pxY), @"channel": @(j % 4),
+                        @"expectedBGRA": @[@(expectedPixels[base]), @(expectedPixels[base+1]), @(expectedPixels[base+2]), @(expectedPixels[base+3])],
+                        @"actualBGRA": @[@(actualPixels[base]), @(actualPixels[base+1]), @(actualPixels[base+2]), @(actualPixels[base+3])],
+                    };
+                }
+            }
             if (undimmedPixels[j] != actualPixels[j]) ++darkDeltaBytes;
         }
         for (size_t px = 0; px + 3 < actualPixels.size(); px += 4) {
@@ -589,13 +604,17 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             ++sharpScenes;
         }
     }
+    NSMutableDictionary *exactEvidence = [@{
+        @"scenes": @12, @"comparedScenes": @(comparedScenes),
+        @"expectedRenderer": @"NGReference029(frozen028)", @"lightingGain": @1.6,
+        @"refractionGain": @0.75, @"darkShadowGain": @1.8,
+        @"backgroundBlur": @NO, @"comparedBytes": @(comparedBytes),
+        @"differentBytes": @(differentBytes),
+    } mutableCopy];
+    if (firstMismatch) exactEvidence[@"firstMismatch"] = firstMismatch;
     [r check:exact029 && comparedScenes == 12 && comparedBytes > 0 && differentBytes == 0
         name:@"backboard.gpu.optics029_expected_byte_exact_12_scenes"
-        evidence:@{@"scenes": @12, @"comparedScenes": @(comparedScenes),
-                   @"expectedRenderer": @"NGReference029(frozen028)", @"lightingGain": @1.6,
-                   @"refractionGain": @0.75, @"darkShadowGain": @1.8,
-                   @"backgroundBlur": @NO, @"comparedBytes": @(comparedBytes),
-                   @"differentBytes": @(differentBytes)}];
+        evidence:exactEvidence];
     [r check:sharpScenes == 2 && minSharpContrast >= 80.0
         name:@"backboard.gpu.optics029_high_frequency_no_blur"
         evidence:@{@"cases": @(sharpScenes), @"minimumAdjacentContrast255": @(minSharpContrast), @"minimumRequired255": @80}];

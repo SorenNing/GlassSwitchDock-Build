@@ -27,12 +27,14 @@ static float ngOracleShade(float d, float nx, float ny, bool dark) {
     float alpha = (near - inside) * (dark ? 0.70f : 0.35f) + (far - near) * (dark ? 0.34f : 0.17f);
     if (inside > 0.0f) {
         float depth = max(-d, 0.0f);
+        float bodyShade = 0.0f;
         if (ny < 0.0f) {
             float top = (depth - 33.0f) / 18.0f;
-            alpha += 0.016f * exp(-top * top) * ny * ny * inside;
+            bodyShade += 0.016f * exp(-top * top) * ny * ny;
         }
         float lat = depth / 35.0f;
-        alpha += 0.021f * exp(-lat * lat) * nx * nx * inside;
+        bodyShade += 0.021f * exp(-lat * lat) * nx * nx;
+        alpha += bodyShade * inside;
     }
     return alpha;
 }

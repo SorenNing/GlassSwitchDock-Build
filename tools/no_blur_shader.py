@@ -49,12 +49,9 @@ static float ngDockPlatterCoverage(float distance, float normalX, float normalY)
 }
 
 static float ngDockPlatterShadeAlpha(float distance, float normalX, float normalY, bool isDark) {
-    float inside;
-    float shadeAlpha;
-    if (distance < -3.0f) {
-        inside = 1.0f;
-        shadeAlpha = 0.0f;
-    } else {
+    float inside = 1.0f;
+    float shadeAlpha = 0.0f;
+    if (distance >= -3.0f) {
         inside = ngDockPlatterCoverage(distance, normalX, normalY);
         float near = ngDockPlatterCoverage(distance - 1.0f, normalX, normalY);
         float far = ngDockPlatterCoverage(distance - 2.0f, normalX, normalY);
@@ -63,12 +60,14 @@ static float ngDockPlatterShadeAlpha(float distance, float normalX, float normal
     }
     if (inside > 0.0f) {
         float depth = max(-distance, 0.0f);
+        float bodyShade = 0.0f;
         if (normalY < 0.0f) {
             float top = (depth - 33.0f) / 18.0f;
-            shadeAlpha += 0.016f * exp(-top * top) * normalY * normalY * inside;
+            bodyShade += 0.016f * exp(-top * top) * normalY * normalY;
         }
         float lateral = depth / 35.0f;
-        shadeAlpha += 0.021f * exp(-lateral * lateral) * normalX * normalX * inside;
+        bodyShade += 0.021f * exp(-lateral * lateral) * normalX * normalX;
+        shadeAlpha += bodyShade * inside;
     }
     return shadeAlpha;
 }
@@ -139,9 +138,7 @@ NEW_LIGHT_BLOCK = '''    // Option B: dark-edge contour at 1.8x before unchanged
                 + glassLight(s, fw, lineHeight, GLASS_LINE_COS, 0.0, GLASS_LINE_CURVATURE, -up)
                 + glassLight(s, fw, glowHeight, GLASS_GLOW_COS, GLASS_GLOW_REMAP, -1.0, up)
                 + glassLight(s, fw, glowHeight, GLASS_GLOW_COS, GLASS_GLOW_REMAP, -1.0, -up);
-        if (light > 0.0) {
-            color += light * (glassVibrancy(color, params.glassHighlight) - color);
-        }
+        color += light * (glassVibrancy(color, params.glassHighlight) - color);
     }'''
 
 OLD_CHAIN_NORMALS = '''                    float2 nq = chainNormal(q, scaledCenter, warpHalf, r, nTop, nTip, oval);
@@ -154,13 +151,13 @@ OLD_CHAIN_NORMALS = '''                    float2 nq = chainNormal(q, scaledCent
                     float4 it = float4(0.0);
                     if (frameDist < 0.0) {'''
 
-NEW_CHAIN_NORMALS = '''                    float innerOff = (nativeGlass && frameDist < 0.0 && dq < innerH) ? params.chainInner.x * chainFalloff(dq / innerH) * share : 0.0;
+NEW_CHAIN_NORMALS = '''                    float innerOff = (nativeGlass && frameDist < 0.0) ? params.chainInner.x * chainFalloff(dq / innerH) * share : 0.0;
                     float2 nq = nativeGlass ? float2(0.0) : chainNormal(q, scaledCenter, warpHalf, r, nTop, nTip, oval);
                     float2 ng = (nativeGlass && (innerOff != 0.0 || (params.glassOuter.z > 0.0 && frameDist < 0.0)))
                         ? nativeGlassNormal(q, scaledCenter, warpHalf, glassRadius(params, warpHalf), params.glassRim.z)
                         : nq;
                     float2 z = nativeGlass
-                        ? ((innerOff != 0.0) ? (q - ng * innerOff) : q)
+                        ? q - ng * innerOff
                         : chainWarpPoint(q, scaledCenter, warpHalf, r, nTop, nTip, oval,
                                          params.chainInner.x, innerH, warpPx, warpH, share);
                     float4 it = float4(0.0);
