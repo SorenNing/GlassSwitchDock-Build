@@ -34,7 +34,13 @@ void NGSetTestBackboardReadyState(uint64_t state) {
 static NSHashTable<UIView *> *NGSeenDocks(void);
 static void NGPublishDockGeometry(BOOL isFloating, uint64_t packed);
 static UIView *NGDockBackground(UIView *dock);
+static Class NGBackdropLayerClass(void);
+static Class NGFilterClass(void);
 static NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshVariant);
+static float NGDockTargetShadowOpacity(BOOL isDark, CGFloat alpha);
+static void NGDockRestoreShadow(NGDockBinding *binding);
+static void NGDockSyncShadowOpacity(NGDockBinding *binding, BOOL isDark);
+static void NGDockUpdateShadow(NGDockBinding *binding, UIView *dock, UIView *background, CGFloat radius, BOOL isDark);
 static void NGDockRestore(NGDockBinding *binding);
 static void NGDockApplyVisibility(NGDockBinding *binding, BOOL active);
 
@@ -92,21 +98,74 @@ static void NGPublishDockGeometry(BOOL isFloating, uint64_t packed) {
     }
 }
 
+typedef struct NGDockBackgroundCacheEntry {
+    Class cls;
+    SEL getter;
+    Ivar ivar;
+} NGDockBackgroundCacheEntry;
+
+static NGDockBackgroundCacheEntry gNGBackgroundCache[8];
+static NSUInteger gNGBackgroundCacheCount = 0;
+
+static Class NGBackdropLayerClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"CABackdropLayer"); });
+    return cls;
+}
+
+static Class NGFilterClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"CAFilter"); });
+    return cls;
+}
+
 static UIView *NGDockBackground(UIView *dock) {
-    SEL getter = NSSelectorFromString(@"backgroundView");
-    if ([dock respondsToSelector:getter]) {
-        NSMethodSignature *signature = [dock methodSignatureForSelector:getter];
-        if (signature.numberOfArguments == 2 && signature.methodReturnType[0] == '@') {
-            id object = ((id(*)(id, SEL))objc_msgSend)(dock, getter);
-            if ([object isKindOfClass:UIView.class] && object != dock) return object;
+    Class dockCls = dock.class;
+    if (!dockCls) return nil;
+    const NGDockBackgroundCacheEntry *entry = NULL;
+    for (NSUInteger i = 0; i < gNGBackgroundCacheCount; ++i) {
+        if (gNGBackgroundCache[i].cls == dockCls) {
+            entry = &gNGBackgroundCache[i];
+            break;
         }
     }
-    for (NSString *name in @[@"_backgroundView", @"_backgroundMaterialView", @"_platterView"]) {
-        Ivar ivar = class_getInstanceVariable(dock.class, name.UTF8String);
-        if (ivar && ivar_getTypeEncoding(ivar)[0] == '@') {
-            id object = object_getIvar(dock, ivar);
-            if ([object isKindOfClass:UIView.class] && object != dock) return object;
+    NGDockBackgroundCacheEntry localEntry = {dockCls, NULL, NULL};
+    if (!entry) {
+        SEL getter = NSSelectorFromString(@"backgroundView");
+        if ([dock respondsToSelector:getter]) {
+            NSMethodSignature *signature = [dock methodSignatureForSelector:getter];
+            if (signature.numberOfArguments == 2 && signature.methodReturnType[0] == '@') {
+                localEntry.getter = getter;
+            }
         }
+        static const char *const kIvarNames[] = {
+            "_backgroundView",
+            "_backgroundMaterialView",
+            "_platterView",
+        };
+        for (NSUInteger i = 0; i < 3; ++i) {
+            Ivar ivar = class_getInstanceVariable(dockCls, kIvarNames[i]);
+            if (ivar && ivar_getTypeEncoding(ivar)[0] == '@') {
+                localEntry.ivar = ivar;
+                break;
+            }
+        }
+        if (gNGBackgroundCacheCount < 8) {
+            gNGBackgroundCache[gNGBackgroundCacheCount] = localEntry;
+            entry = &gNGBackgroundCache[gNGBackgroundCacheCount++];
+        } else {
+            entry = &localEntry;
+        }
+    }
+    if (entry->getter) {
+        id object = ((id(*)(id, SEL))objc_msgSend)(dock, entry->getter);
+        if ([object isKindOfClass:UIView.class] && object != dock) return object;
+    }
+    if (entry->ivar) {
+        id object = object_getIvar(dock, entry->ivar);
+        if ([object isKindOfClass:UIView.class] && object != dock) return object;
     }
     return nil;
 }
@@ -121,13 +180,14 @@ static UIView *NGDockBackground(UIView *dock) {
 @implementation NGDockBackdropView {
     NSString *_groupName;
     NSString *_appliedFilterType;
+    id _appliedFilter;
     BOOL _backdropConfigured;
     BOOL _filterAttached;
     BOOL _appliedProbeRadius;
 }
 
 + (Class)layerClass {
-    return NSClassFromString(@"CABackdropLayer") ?: CALayer.class;
+    return NGBackdropLayerClass() ?: CALayer.class;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -153,7 +213,7 @@ static UIView *NGDockBackground(UIView *dock) {
 
 - (void)configureBackdropLayerIfNeeded {
     CALayer *layer = self.layer;
-    Class backdropClass = NSClassFromString(@"CABackdropLayer");
+    Class backdropClass = NGBackdropLayerClass();
     if (!backdropClass || ![layer isKindOfClass:backdropClass]) return;
     if (!_backdropConfigured) {
         @try {
@@ -167,6 +227,33 @@ static UIView *NGDockBackground(UIView *dock) {
         } @catch (__unused NSException *exception) {
             _backdropConfigured = NO;
         }
+    }
+    static SEL kIsEnabledSel = NULL;
+    static SEL kSetEnabledSel = NULL;
+    static BOOL kHasDirectEnabled = NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        SEL getter = NSSelectorFromString(@"isEnabled");
+        SEL setter = NSSelectorFromString(@"setEnabled:");
+        Method gm = class_getInstanceMethod(backdropClass, getter);
+        Method sm = class_getInstanceMethod(backdropClass, setter);
+        if (gm && sm && method_getNumberOfArguments(gm) == 2 && method_getNumberOfArguments(sm) == 3) {
+            char ret[16] = {0};
+            char arg[16] = {0};
+            method_getReturnType(gm, ret, sizeof(ret));
+            method_getArgumentType(sm, 2, arg, sizeof(arg));
+            if ((ret[0] == 'B' || ret[0] == 'c') && (arg[0] == 'B' || arg[0] == 'c')) {
+                kIsEnabledSel = getter;
+                kSetEnabledSel = setter;
+                kHasDirectEnabled = YES;
+            }
+        }
+    });
+    if (kHasDirectEnabled) {
+        if (!((BOOL(*)(id, SEL))objc_msgSend)(layer, kIsEnabledSel)) {
+            ((void(*)(id, SEL, BOOL))objc_msgSend)(layer, kSetEnabledSel, YES);
+        }
+        return;
     }
     @try {
         id enabledVal = [layer valueForKey:@"enabled"];
@@ -182,6 +269,9 @@ static UIView *NGDockBackground(UIView *dock) {
     NSArray *filters = self.layer.filters;
     if (filters.count != 1) return NO;
     id filter = filters.firstObject;
+    if (_appliedFilter && filter == _appliedFilter && [_appliedFilterType isEqualToString:filterType]) {
+        return YES;
+    }
     @try {
         id currentType = [filter valueForKey:@"type"];
         if ([currentType isKindOfClass:NSString.class] && ![currentType isEqualToString:filterType]) {
@@ -195,13 +285,13 @@ static UIView *NGDockBackground(UIView *dock) {
 - (BOOL)applyFilterType:(NSString *)filterType useProbeRadius:(BOOL)useProbeRadius force:(BOOL)force {
     if (!filterType.length) return NO;
     [self configureBackdropLayerIfNeeded];
-    Class backdropClass = NSClassFromString(@"CABackdropLayer");
+    Class backdropClass = NGBackdropLayerClass();
     if (!backdropClass || ![self.layer isKindOfClass:backdropClass]) return NO;
     if (!force && _filterAttached && [_appliedFilterType isEqualToString:filterType] &&
         _appliedProbeRadius == useProbeRadius && [self hasIntactFilterForType:filterType]) {
         return YES;
     }
-    Class filterClass = NSClassFromString(@"CAFilter");
+    Class filterClass = NGFilterClass();
     if (!filterClass) return NO;
     id filter = nil;
     @try {
@@ -218,10 +308,12 @@ static UIView *NGDockBackground(UIView *dock) {
     if (!filter) {
 #ifdef NG_TESTING
         _appliedFilterType = [filterType copy];
+        _appliedFilter = nil;
         _appliedProbeRadius = useProbeRadius;
         _filterAttached = YES;
         return YES;
 #else
+        _appliedFilter = nil;
         _filterAttached = NO;
         return NO;
 #endif
@@ -231,6 +323,7 @@ static UIView *NGDockBackground(UIView *dock) {
     self.layer.filters = @[filter];
     [CATransaction commit];
     _appliedFilterType = [filterType copy];
+    _appliedFilter = filter;
     _appliedProbeRadius = useProbeRadius;
     _filterAttached = YES;
     return YES;
@@ -274,23 +367,126 @@ static UIView *NGDockBackground(UIView *dock) {
 @property(nonatomic) NGDockAppearanceState appearance;
 @property(nonatomic) CGFloat pendingBackgroundAlpha;
 @property(nonatomic) BOOL active;
+@property(nonatomic, weak) CALayer *shadowHost;
+@property(nonatomic, strong) CALayer *shadowBaseline;
+@property(nonatomic) CGRect shadowRect;
+@property(nonatomic) CGFloat shadowCorner;
+@property(nonatomic) BOOL shadowApplied;
 @end
 @implementation NGDockBinding
 @end
 
-static NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshVariant) {
-    NSString *base;
-    if (isFloating) {
-        base = isDark ? @NG_DOCK_FILTER_FLOATING_DARK : @NG_DOCK_FILTER_FLOATING_LIGHT;
-    } else {
-        base = isDark ? @NG_DOCK_FILTER_DOCK_DARK : @NG_DOCK_FILTER_DOCK_LIGHT;
+static float NGDockTargetShadowOpacity(BOOL isDark, CGFloat alpha) {
+    CGFloat clamped = fmin(fmax(alpha, 0.0), 1.0);
+    return (float)((isDark ? 0.14 : 0.10) * 1.8 * clamped);
+}
+
+static void NGDockRestoreShadow(NGDockBinding *binding) {
+    if (!binding) return;
+    CALayer *host = binding.shadowHost;
+    CALayer *saved = binding.shadowBaseline;
+    if (host && saved) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        host.shadowColor = saved.shadowColor;
+        host.shadowOpacity = saved.shadowOpacity;
+        host.shadowRadius = saved.shadowRadius;
+        host.shadowOffset = saved.shadowOffset;
+        host.shadowPath = saved.shadowPath;
+        [CATransaction commit];
     }
-    return refreshVariant ? [base stringByAppendingString:@".v1"] : base;
+    binding.shadowHost = nil;
+    binding.shadowBaseline = nil;
+    binding.shadowRect = CGRectNull;
+    binding.shadowCorner = 0.0;
+    binding.shadowApplied = NO;
+}
+
+static void NGDockSyncShadowOpacity(NGDockBinding *binding, BOOL isDark) {
+    if (!binding || !binding.shadowHost || !binding.shadowApplied) return;
+    float targetOpacity = binding.active ? NGDockTargetShadowOpacity(isDark, binding.backgroundAlpha) : 0.0f;
+    if (fabsf(binding.shadowHost.shadowOpacity - targetOpacity) <= 1e-4f) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    binding.shadowHost.shadowOpacity = targetOpacity;
+    [CATransaction commit];
+}
+
+static void NGDockUpdateShadow(NGDockBinding *binding, UIView *dock, UIView *background, CGFloat radius, BOOL isDark) {
+    if (!binding || !dock || !background) return;
+    if (!binding.active) {
+        NGDockRestoreShadow(binding);
+        return;
+    }
+    UIView *hostView = (background.superview && !background.superview.clipsToBounds) ? background.superview : dock;
+    CALayer *host = hostView.layer;
+    if (!host) return;
+    CGRect rect = [background convertRect:background.bounds toView:hostView];
+    if (CGRectIsEmpty(rect) || !isfinite(rect.origin.x) || !isfinite(rect.origin.y)) return;
+    if (binding.shadowHost != host) {
+        NGDockRestoreShadow(binding);
+        CALayer *saved = [CALayer layer];
+        saved.shadowColor = host.shadowColor;
+        saved.shadowOpacity = host.shadowOpacity;
+        saved.shadowRadius = host.shadowRadius;
+        saved.shadowOffset = host.shadowOffset;
+        saved.shadowPath = host.shadowPath;
+        binding.shadowHost = host;
+        binding.shadowBaseline = saved;
+        binding.shadowRect = CGRectNull;
+        binding.shadowApplied = NO;
+    }
+    static CGColorRef blackColor = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        const CGFloat components[] = {0.0, 0.0, 0.0, 1.0};
+        blackColor = CGColorCreate(space, components);
+        CGColorSpaceRelease(space);
+    });
+    float targetOpacity = NGDockTargetShadowOpacity(isDark, binding.backgroundAlpha);
+    BOOL needsPath = !CGRectEqualToRect(binding.shadowRect, rect) ||
+                     fabs(binding.shadowCorner - radius) > 1e-3 ||
+                     !host.shadowPath;
+    BOOL needsProps = !binding.shadowApplied ||
+                      fabsf(host.shadowOpacity - targetOpacity) > 1e-4f ||
+                      fabs(host.shadowRadius - 8.0) > 1e-3 ||
+                      fabs(host.shadowOffset.width) > 1e-3 ||
+                      fabs(host.shadowOffset.height - 6.0) > 1e-3 ||
+                      !host.shadowColor || !CGColorEqualToColor(host.shadowColor, blackColor);
+    if (!needsPath && !needsProps) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!host.shadowColor || !CGColorEqualToColor(host.shadowColor, blackColor)) host.shadowColor = blackColor;
+    if (fabsf(host.shadowOpacity - targetOpacity) > 1e-4f) host.shadowOpacity = targetOpacity;
+    if (fabs(host.shadowRadius - 8.0) > 1e-3) host.shadowRadius = 8.0;
+    if (fabs(host.shadowOffset.width) > 1e-3 || fabs(host.shadowOffset.height - 6.0) > 1e-3) {
+        host.shadowOffset = CGSizeMake(0.0, 6.0);
+    }
+    if (needsPath) {
+        CGPathRef path = CGPathCreateWithRoundedRect(rect, radius, radius, NULL);
+        host.shadowPath = path;
+        CGPathRelease(path);
+        binding.shadowRect = rect;
+        binding.shadowCorner = radius;
+    }
+    binding.shadowApplied = YES;
+    [CATransaction commit];
+}
+
+static NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshVariant) {
+    if (isFloating) {
+        if (isDark) return refreshVariant ? @NG_DOCK_FILTER_FLOATING_DARK ".v1" : @NG_DOCK_FILTER_FLOATING_DARK;
+        return refreshVariant ? @NG_DOCK_FILTER_FLOATING_LIGHT ".v1" : @NG_DOCK_FILTER_FLOATING_LIGHT;
+    }
+    if (isDark) return refreshVariant ? @NG_DOCK_FILTER_DOCK_DARK ".v1" : @NG_DOCK_FILTER_DOCK_DARK;
+    return refreshVariant ? @NG_DOCK_FILTER_DOCK_LIGHT ".v1" : @NG_DOCK_FILTER_DOCK_LIGHT;
 }
 
 static void NGDockRestore(NGDockBinding *binding) {
     if (!binding) return;
     binding.active = NO;
+    NGDockRestoreShadow(binding);
     UIView *dock = binding.dock;
     CGFloat restoreAlpha = binding.backgroundAlpha;
     BOOL restoreHidden = (restoreAlpha > 0.01) ? NO : binding.origBackgroundHidden;
@@ -453,18 +649,19 @@ BOOL NGDockHandleBackgroundAlpha(UIView *dock, CGFloat alpha) {
             binding.backdropView.alpha = clamped;
         }
     }
+    NGDockSyncShadowOpacity(binding, NGDockUnpackGeometryState(binding.lastPackedState).isDark);
     return YES;
 }
 
 void NGRefreshDock(UIView *dock) {
     if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return;
-    [NGSeenDocks() addObject:dock];
+    NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
+    if (!binding) [NGSeenDocks() addObject:dock];
     uint64_t readyState = NGBackboardReadyState();
     if (!NGDockEnabled() || readyState == NG_DOCK_READY_OFF) {
         NGRemoveDock(dock);
         return;
     }
-    NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
     if (!dock.window) {
         // Keep binding intact across transient window detachments (transitions/lock/rotation).
         return;
@@ -574,6 +771,7 @@ void NGRefreshDock(UIView *dock) {
                                            useProbeRadius:useProbeRadius
                                                     force:NO];
     NGDockApplyVisibility(binding, attached);
+    NGDockUpdateShadow(binding, dock, background, radius, isDark);
 }
 
 void NGRefreshDocks(void) {
@@ -627,6 +825,12 @@ NSDictionary *NGDockDiagnostics(UIView *dock) {
         @"glassAlpha": @(b.backdropView.alpha),
         @"glassHidden": @(b.backdropView.hidden),
         @"backdropBelowNative": @(belowNative),
+        @"shadowApplied": @(b.shadowApplied),
+        @"shadowOpacity": @(b.shadowHost ? b.shadowHost.shadowOpacity : 0.0f),
+        @"shadowRadius": @(b.shadowHost ? b.shadowHost.shadowRadius : 0.0),
+        @"shadowOffsetY": @(b.shadowHost ? b.shadowHost.shadowOffset.height : 0.0),
+        @"shadowPathPresent": @(b.shadowHost && b.shadowHost.shadowPath != NULL),
+        @"shadowHostUnclipped": @(b.shadowHost && !b.shadowHost.masksToBounds),
         @"readyState": @(NGBackboardReadyState()),
     };
 }

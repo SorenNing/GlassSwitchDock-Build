@@ -36,10 +36,11 @@ OPTICS029_BLOCK = """    // 0.1.29: scale displacement amplitudes, NOT falloff h
     outParams->mergeParams.w *= 0.75f;
     outParams->chainInner.x *= 0.75f;
     outParams->glassOuter.x *= 0.75f;
-    // 029追加授权: traditional contour/shade amplitudes only; bright lanes unchanged.
-    // The active native-glass dark band/shadow gains live in the derived shader.
+    // 029 Option B: visible inner dark-edge/ring-shadow amplitudes at 1.8x; bright lanes unchanged.
+    // External drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
     outParams->lensContour *= 1.8f;
     outParams->lensFall.z *= 1.8f;
+    outParams->glassShadow.x = 0.06f * 1.8f;
 """
 COMPAT029 = '    // Kept for ABI compatibility; 029 never enables background Gaussian sampling.\n    (void)hasCoarseBlur;\n'
 
@@ -129,8 +130,16 @@ class ExactPerformance(unittest.TestCase):
         # Old GPU baseline stays pinned and executable, but it is not 029's oracle.
         normalized28 = frozen28.replace('NGBaseline027ExpectedRendererShutdown', 'NGTheseusRendererShutdown')
         self.assertEqual(digest(gpu_commands(normalized28)), baseline['gpu_commands'])
+        frontend029 = json.loads((ROOT / 'tests/baseline-028-to-029-frontend.json').read_text())['files']
         for path, expected in {**baseline['unchanged_files'], **b028['unchanged_files']}.items():
-            self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), expected, path)
+            if path in frontend029:
+                restored = (ROOT / path).read_text()
+                for patch in frontend029[path]:
+                    self.assertEqual(restored.count(patch['after']), 1, path)
+                    restored = restored.replace(patch['after'], patch['before'], 1)
+                self.assertEqual(digest(restored), expected, path)
+            else:
+                self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), expected, path)
         start = source.index('    float pixelsPerPoint = 3.0f;')
         end = source.index('\n    // One full-resolution composite.', start)
         self.assertEqual(digest(source[start:end]), b028['geometry028_sha256'])
@@ -213,8 +222,8 @@ static simd_float4 simd_make_float4(float x,float y,float z,float w) { return {x
 """ + structs + '\n' + '\n'.join(builders) + (ROOT / 'tests/light60-params-test.cpp').read_text()
         result = compile_run(code)
         self.assertIn('OPTICS029_FROZEN028_BYTES_EXACT_OK cases=100000 bytes=115200000', result)
-        self.assertIn('authorized_scalars=6 preserved_bytes_per_case=1128 bright_scalars_unchanged=9 dark_gain=1.8', result)
-        self.assertIn('88pt3x/zero_ring_shadow=PASS', result)
+        self.assertIn('authorized_scalars=7 preserved_bytes_per_case=1124 bright_scalars_unchanged=9 dark_gain=1.8', result)
+        self.assertIn('88pt3x/optionB_ring_shadow=PASS', result)
 
     def test_real_uniform_cache_matches_uncached_production_bytes(self):
         source = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()

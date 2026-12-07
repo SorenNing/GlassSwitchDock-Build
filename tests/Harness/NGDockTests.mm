@@ -146,6 +146,25 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
                    [diag[@"backdropBelowNative"] boolValue];
     [r check:mounted name:[prefix stringByAppendingString:@".zero_sampling_cabackdrop_mounted"] evidence:diag];
 
+    // Option B unclipped native outer drop shadow (1.8x gain, cached shadowPath, scales with alpha).
+    BOOL shadowMounted = [diag[@"shadowApplied"] boolValue] &&
+                         [diag[@"shadowPathPresent"] boolValue] &&
+                         [diag[@"shadowHostUnclipped"] boolValue] &&
+                         fabs([diag[@"shadowOpacity"] doubleValue] - 0.18) < 0.005 &&
+                         fabs([diag[@"shadowRadius"] doubleValue] - 8.0) < 0.01 &&
+                         fabs([diag[@"shadowOffsetY"] doubleValue] - 6.0) < 0.01;
+    NGDockHandleBackgroundAlpha(dock, 0.35);
+    double shadowFadedOp = [NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue];
+    NGDockHandleBackgroundAlpha(dock, 0.0);
+    double shadowZeroOp = [NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue];
+    NGDockHandleBackgroundAlpha(dock, 1.0);
+    BOOL shadowScaledOK = fabs(shadowFadedOp - (0.18 * 0.35)) < 0.005 && shadowZeroOp < 0.001 &&
+                          fabs([NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue] - 0.18) < 0.005;
+    [r check:shadowMounted && shadowScaledOK
+        name:[prefix stringByAppendingString:@".outer_drop_shadow_180_and_alpha_scaled"]
+    evidence:@{@"mounted": @(shadowMounted), @"fadedOpacity": @(shadowFadedOp),
+               @"zeroOpacity": @(shadowZeroOp), @"diag": diag ?: @{}}];
+
     // Native setBackgroundAlpha: must forward alpha to glass without ever re-exposing native MTMaterialView blur,
     // and NGDockReadBackgroundAlpha must report true tracked alpha so SpringBoard save/restore never latches 0.0.
     BOOL interceptedFade = NGDockHandleBackgroundAlpha(dock, 0.35);
@@ -343,17 +362,22 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
     // Safe-mode / backboardd not ready fail-closed fallback
     NGSetTestBackboardReadyState(NG_DOCK_READY_OFF);
     NGPump(0.02);
-    BOOL safeRestored = dock.backgroundView.alpha > 0.99 && !dock.backgroundView.hidden && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
+    BOOL safeRestored = dock.backgroundView.alpha > 0.99 && !dock.backgroundView.hidden &&
+                        ![NGDockDiagnostics(dock)[@"bound"] boolValue] &&
+                        dock.layer.shadowOpacity < 0.001f;
     NGSetTestBackboardReadyState(NG_DOCK_READY_IDENTITY_HOOKED);
     NGPump(0.02);
-    BOOL safeRecovered = [NGDockDiagnostics(dock)[@"active"] boolValue] && dock.backgroundView.alpha == 0.0 && dock.backgroundView.hidden;
+    BOOL safeRecovered = [NGDockDiagnostics(dock)[@"active"] boolValue] && dock.backgroundView.alpha == 0.0 && dock.backgroundView.hidden &&
+                         [NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue] > 0.10;
     [r check:safeRestored && safeRecovered name:[prefix stringByAppendingString:@".safemode_restores_native_background"]
        evidence:@{@"restored": @(safeRestored), @"recovered": @(safeRecovered)}];
 
     // Disable restores native background
     NGWritePreferences(NO);
     NGRefreshFixtureDock(dock);
-    BOOL disabledOK = dock.backgroundView.alpha > 0.99 && !dock.backgroundView.hidden && ![NGDockDiagnostics(dock)[@"bound"] boolValue];
+    BOOL disabledOK = dock.backgroundView.alpha > 0.99 && !dock.backgroundView.hidden &&
+                      ![NGDockDiagnostics(dock)[@"bound"] boolValue] &&
+                      dock.layer.shadowOpacity < 0.001f;
     [r check:disabledOK name:[NSString stringWithFormat:@"dock.%@.disable_restores_background", clsName]
        evidence:@{@"nativeAlpha": @(dock.backgroundView.alpha), @"nativeHidden": @(dock.backgroundView.hidden)}];
 
@@ -511,7 +535,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     // Both themes/shapes, scales, odd/padded sizes and high-frequency input.
     BOOL exact029 = YES;
     unsigned comparedScenes = 0;
-    uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0;
+    uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0, darkerPixels = 0;
     unsigned sharpScenes = 0;
     double minSharpContrast = 255.0;
     for (unsigned i = 0; i < 12; ++i) {
@@ -546,10 +570,17 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             if (expectedPixels[j] != actualPixels[j]) ++differentBytes;
             if (undimmedPixels[j] != actualPixels[j]) ++darkDeltaBytes;
         }
-        if (i >= 10) {
+        for (size_t px = 0; px + 3 < actualPixels.size(); px += 4) {
+            if (actualPixels[px + 3] >= 200 && undimmedPixels[px + 3] >= 200) {
+                int aL = (int)actualPixels[px + 2] * 213 + (int)actualPixels[px + 1] * 715 + (int)actualPixels[px + 0] * 72;
+                int uL = (int)undimmedPixels[px + 2] * 213 + (int)undimmedPixels[px + 1] * 715 + (int)undimmedPixels[px + 0] * 72;
+                if (aL < uL) ++darkerPixels;
+            }
+        }
+        if (i == 8 || i == 9) {
             double contrast = 0;
-            unsigned y = eh / 2;
-            for (unsigned x = ew / 3; x < ew * 2 / 3; ++x) {
+            unsigned y = (unsigned)(pad / 2 + eh / 2);
+            for (unsigned x = (unsigned)(pad / 2 + ew / 3); x < (unsigned)(pad / 2 + ew * 2 / 3); ++x) {
                 size_t a = (size_t(y) * current.width + x) * 4;
                 size_t b = a + 4;
                 contrast = MAX(contrast, fabs(double(actualPixels[a]) - double(actualPixels[b])));
@@ -568,9 +599,10 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     [r check:sharpScenes == 2 && minSharpContrast >= 80.0
         name:@"backboard.gpu.optics029_high_frequency_no_blur"
         evidence:@{@"cases": @(sharpScenes), @"minimumAdjacentContrast255": @(minSharpContrast), @"minimumRequired255": @80}];
-    [r check:comparedScenes == 12 && darkDeltaBytes > 0
+    [r check:comparedScenes == 12 && darkDeltaBytes > 0 && darkerPixels > 0
         name:@"backboard.gpu.dark80_native_contribution_verified"
         evidence:@{@"cases": @(comparedScenes), @"differentBytesFromUndimmed": @(darkDeltaBytes),
+                   @"darkerPixelsFromUndimmed": @(darkerPixels),
                    @"darkContributionMultiplier": @1.8, @"nativeNegative": @"reference029-undimmed.metallib"}];
 
     // Flat center/alpha/bright-rim health with an original NGClearDockView snapshot

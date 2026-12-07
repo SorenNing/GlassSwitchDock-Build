@@ -21,6 +21,7 @@ void NGReference029BuildClearParams(float widthPx, float heightPx, float radiusP
     outParams->mergeParams.w *= 0.75f;
     outParams->lensFall.z *= 1.8f;
     outParams->lensContour *= 1.8f;
+    outParams->glassShadow.x = 0.06f * 1.8f;
 }
 
 extern "C" BOOL NGReference029RenderToDestination(id<MTLDevice> device, id<MTLLibrary> library,

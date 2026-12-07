@@ -178,19 +178,20 @@ static void NGLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 #ifndef NG_TESTING
-static void NGFindExistingDocks(UIView *view, NSUInteger *budget) {
+static void NGFindExistingDocks(UIView *view, NSUInteger *budget, Class dockCls, Class floatingCls) {
     if (!view || !*budget) return;
     (*budget)--;
-    Class dockCls = NSClassFromString(@"SBDockView");
-    Class floatingCls = NSClassFromString(@"SBFloatingDockPlatterView");
     if ((dockCls && [view isKindOfClass:dockCls]) ||
         (floatingCls && [view isKindOfClass:floatingCls])) {
         NGRefreshDock(view);
     }
-    for (UIView *child in view.subviews) NGFindExistingDocks(child, budget);
+    for (UIView *child in view.subviews) NGFindExistingDocks(child, budget, dockCls, floatingCls);
 }
 
 static void NGScanAllWindows(void) {
+    Class dockCls = NSClassFromString(@"SBDockView");
+    Class floatingCls = NSClassFromString(@"SBFloatingDockPlatterView");
+    if (!dockCls && !floatingCls) return;
     NSUInteger budget = 2400;
     NSMutableOrderedSet<UIWindow *> *windows = [NSMutableOrderedSet orderedSet];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
@@ -200,7 +201,7 @@ static void NGScanAllWindows(void) {
     }
     [windows addObjectsFromArray:UIApplication.sharedApplication.windows];
     for (UIWindow *window in windows) {
-        NGFindExistingDocks(window, &budget);
+        NGFindExistingDocks(window, &budget, dockCls, floatingCls);
     }
 }
 

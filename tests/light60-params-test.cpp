@@ -127,6 +127,7 @@ static void ApplyIndependent029Expectation(NGTheseusGlassParams &expected) {
     expected.glassOuter.x *= 0.75f;
     expected.lensContour *= 1.8f;
     expected.lensFall.z *= 1.8f;
+    expected.glassShadow.x = 0.06f * 1.8f;
 }
 
 static constexpr size_t k029Offsets[] = {
@@ -135,7 +136,8 @@ static constexpr size_t k029Offsets[] = {
     offsetof(NGTheseusGlassParams, glassOuter),
     offsetof(NGTheseusGlassParams, glassBlur) + 3*sizeof(float),
     offsetof(NGTheseusGlassParams, lensContour),
-    offsetof(NGTheseusGlassParams, lensFall) + 2*sizeof(float)
+    offsetof(NGTheseusGlassParams, lensFall) + 2*sizeof(float),
+    offsetof(NGTheseusGlassParams, glassShadow)
 };
 
 static void RequireNonRefractionBytes028(const NGTheseusGlassParams &actual,
@@ -205,9 +207,12 @@ int main() {
                 NGTheseusGlassParams brightnessCheck = actual;
                 brightnessCheck.lensContour = frozen28.lensContour;
                 brightnessCheck.lensFall.z = frozen28.lensFall.z;
+                brightnessCheck.glassShadow.x = frozen28.glassShadow.x;
                 Require88pt3x(brightnessCheck, dark, capsule, false);
                 assert(actual.lensContour == frozen28.lensContour*1.8f);
                 assert(actual.lensFall.z == frozen28.lensFall.z*1.8f);
+                assert(actual.glassShadow.x == 0.06f * 1.8f);
+                assert(BitsAt(actual, offsetof(NGTheseusGlassParams, glassShadow) + sizeof(float)) == 0);
                 assert(actual.chainInner.x == (0.65f * 88.f) * 3.f * 0.75f);
                 assert(actual.chainInner.y == 20.f * 3.f);
                 assert(actual.mergeParams.w == 45.f * 3.f * 0.75f);
@@ -217,7 +222,7 @@ int main() {
     }
     assert(cases == 100000);
     std::printf("OPTICS029_FROZEN028_BYTES_EXACT_OK cases=%u bytes=%zu expected_renderer_bytes=%zu "
-                "authorized_scalars=6 preserved_bytes_per_case=1128 bright_scalars_unchanged=9 dark_gain=1.8 "
-                "dual_theme/dual_shape/coarse/scale/boundaries/88pt3x/zero_ring_shadow=PASS\n",
+                "authorized_scalars=7 preserved_bytes_per_case=1124 bright_scalars_unchanged=9 dark_gain=1.8 "
+                "dual_theme/dual_shape/coarse/scale/boundaries/88pt3x/optionB_ring_shadow=PASS\n",
                 cases, size_t(cases)*sizeof(NGTheseusGlassParams), size_t(cases)*sizeof(NGTheseusGlassParams));
 }

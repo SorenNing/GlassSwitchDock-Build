@@ -1,10 +1,74 @@
-"""Independent test-only 029 GPU shader oracle, derived from pinned original.
+"""Independent test-only 029 Option B GPU shader oracle, derived from pinned original.
 
-Unlike production's removal of the kernel and call, retain the call and replace
-its implementation with one full-resolution linear tap. No production generator
-or production shader text is imported. A zero-radius spatial filter is identity.
+Deliberately keeps all original unoptimized vendor paths (full chainNormal,
+chainItem, unguarded glassLight, exterior blurredTexture fetch, unguarded
+ngDockPlatterCoverage, and one-tap glassHalfResBackdrop) so the 12-scene GPU
+byte-exact gate simultaneously proves Option B optics AND proves all production
+GPU stutter/thermal optimizations produce 0 different bytes.
 """
 import hashlib
+
+DARK_HELPER_ORACLE = '''static float ngOracleCoverage(float d, float nx, float ny) {
+    float hi = max(abs(nx), abs(ny));
+    float lo = min(abs(nx), abs(ny));
+    float outR = (hi + lo) * 0.5f;
+    float ad = abs(d);
+    if (ad >= outR) return d < 0.0f ? 1.0f : 0.0f;
+    if (ad <= (hi - lo) * 0.5f || lo < 0.0001f) return clamp(0.5f - d / hi, 0.0f, 1.0f);
+    float tail = outR - ad;
+    float a = tail * tail / (2.0f * hi * lo);
+    return d < 0.0f ? 1.0f - a : a;
+}
+
+static float ngOracleShade(float d, float nx, float ny, bool dark) {
+    float inside = ngOracleCoverage(d, nx, ny);
+    float near = ngOracleCoverage(d - 1.0f, nx, ny);
+    float far = ngOracleCoverage(d - 2.0f, nx, ny);
+    float alpha = (near - inside) * (dark ? 0.70f : 0.35f) + (far - near) * (dark ? 0.34f : 0.17f);
+    if (inside > 0.0f) {
+        float depth = max(-d, 0.0f);
+        if (ny < 0.0f) {
+            float top = (depth - 33.0f) / 18.0f;
+            alpha += 0.016f * exp(-top * top) * ny * ny * inside;
+        }
+        float lat = depth / 35.0f;
+        alpha += 0.021f * exp(-lat * lat) * nx * nx * inside;
+    }
+    return alpha;
+}
+
+'''
+
+OLD_BAND = '''    float band = 0.0;
+    float3 outside = back;
+    float3 restore = float3(0.0);
+    if (coverage < 1.0) {
+        float dropD = glassFrameDistance(p - float2(0.0, params.glassShadow.w), center, halfSize, params, mergeShapes, mergeCount, mergeK);
+        float drop = glassDropShadow(dropD, params.glassShadow.z, params.glassShadow.y);
+        float c = cos(max(params.glassRim.y, 0.01));
+        float reach = (1.0 - coverage) * clamp((GLASS_BAND_EXTENT_PT * px - frameD) / fw + 0.5, 0.0, 1.0);
+        for (int side = 0; side < (generation26 ? 0 : 2); side++) {
+            float facing = (side == 0) ? n.x : -n.x;
+            float v = clamp((facing - c) / (1.0 - c), 0.0, 1.0) * reach;
+            band += v / max(1.0 + GLASS_BAND_REMAP * (1.0 - v), 1e-6);
+        }
+        float3 lowered = min(glassFace(halfBack, params), halfBack);
+        outside = (1.0 - drop) * mix(halfBack, lowered, band);
+        restore = (1.0 - coverage) * (1.0 - drop) * (1.0 - band) * (back - halfBack);
+    }
+
+    float3 color = mix(outside, inside, coverage);
+    color *= 1.0 + params.glassRim.w * band * (3.0 - 2.0 * color);
+    color += restore;'''
+
+NEW_BAND_ORACLE = '''    (void)halfBack;
+    float3 color = inside;
+    if (coverage < 1.0) {
+        float dropD = glassFrameDistance(p - float2(0.0, params.glassShadow.w), center, halfSize, params, mergeShapes, mergeCount, mergeK);
+        float drop = glassDropShadow(dropD, params.glassShadow.z, params.glassShadow.y);
+        float3 outside = back * (1.0 - drop);
+        color = mix(outside, inside, coverage);
+    }'''
 
 
 def reference_shader(original, dark80=True):
@@ -19,13 +83,30 @@ def reference_shader(original, dark80=True):
 }
 '''
     source = original[:start] + header + identity + original[end:]
-    if not dark80:
-        return source  # Negative-control library for the native dark-band gate.
-    # Handwritten independent 1.8x attenuation oracle, no production import.
-    source = source.replace('float3 lowered = min(glassFace(halfBack, params), halfBack);',
-        'float3 lowered = halfBack - 1.8 * (halfBack - min(glassFace(halfBack, params), halfBack));')
-    source = source.replace('params.glassShadow.x * clamp(ring, 0.0, 1.0)',
-                            '(1.8 * params.glassShadow.x) * clamp(ring, 0.0, 1.0)')
-    source = source.replace('glassDropShadow(dropD, params.glassShadow.z, params.glassShadow.y)',
-                            'glassDropShadow(dropD, params.glassShadow.z, 1.8 * params.glassShadow.y)')
+    assert source.count('static half4 glassRimComposite(') == 1
+    assert source.count(OLD_BAND) == 1
+    assert source.count('    float s = -frameD;') == 1
+    source = source.replace('static half4 glassRimComposite(', DARK_HELPER_ORACLE + 'static half4 glassRimComposite(', 1)
+    source = source.replace(OLD_BAND, NEW_BAND_ORACLE, 1)
+    if dark80:
+        # 1.8x Option B dark-edge contour; params.glassShadow.x already holds 0.06f * 1.8f.
+        shade_stmt = (
+            '    float shadeAlpha = ngOracleShade(frameD, n.x, n.y, params.glassHighlight.w < 0.5);\n'
+            '    color *= 1.0 - clamp(shadeAlpha * 1.8f, 0.0f, 1.0f);\n'
+            '    float s = -frameD;'
+        )
+    else:
+        # Negative control: unboosted 1.0x Option B baseline (1.0x edgeShade + 0.06f ring shadow).
+        assert source.count('params.glassShadow.x * clamp(ring, 0.0, 1.0)') == 1
+        source = source.replace(
+            'params.glassShadow.x * clamp(ring, 0.0, 1.0)',
+            '(params.glassShadow.x / 1.8f) * clamp(ring, 0.0, 1.0)',
+            1,
+        )
+        shade_stmt = (
+            '    float shadeAlpha = ngOracleShade(frameD, n.x, n.y, params.glassHighlight.w < 0.5);\n'
+            '    color *= 1.0 - clamp(shadeAlpha, 0.0f, 1.0f);\n'
+            '    float s = -frameD;'
+        )
+    source = source.replace('    float s = -frameD;', shade_stmt, 1)
     return source

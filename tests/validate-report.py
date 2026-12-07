@@ -7,6 +7,7 @@ import sys
 
 DOCK = (
     'zero_sampling_cabackdrop_mounted',
+    'outer_drop_shadow_180_and_alpha_scaled',
     'material_has_no_labels_sliders_or_touch_interception',
     'dock_icon_hit_test_preserved',
     'background_alpha_intercepted_without_native_bleed',
@@ -101,6 +102,7 @@ def validate(path):
         if check.get('id') == 'backboard.gpu.dark80_native_contribution_verified':
             if not (evidence.get('cases') == 12 and evidence.get('darkContributionMultiplier') == 1.8 and
                     type(evidence.get('differentBytesFromUndimmed')) is int and evidence['differentBytesFromUndimmed'] > 0 and
+                    type(evidence.get('darkerPixelsFromUndimmed')) is int and evidence['darkerPixelsFromUndimmed'] > 0 and
                     evidence.get('nativeNegative') == 'reference029-undimmed.metallib'):
                 errors.append('invalid dark-edge negative-control evidence')
         if check.get('id', '').startswith('screenshot.'):

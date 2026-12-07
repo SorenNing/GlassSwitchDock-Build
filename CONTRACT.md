@@ -1,7 +1,12 @@
 # Exact-output Dock build contract
 
 ## Current 0.1.29 scoped override
-The following historical 0.1.25–0.1.28 exact-output clauses remain the baseline except for this explicitly authorized override: no background Gaussian or 25-tap rim averaging, full-resolution sharp input, refraction displacement amplitude ×0.75, and current dark-edge/shadow contribution ×1.8. Keep the existing 1.6 bright/highlight parameters, zero-valued shadows, Vendor bytes, frontend/theme handoff, IPC, public ABI, settings, icons, gestures and geometry unchanged. Remove blur scratch/pipelines rather than merely setting blur intensity to zero. A separate fixed-028 oracle, 12 native GPU comparisons, high-frequency contrast and native dark-edge negative control are mandatory; original theme and health checks remain mandatory. This supersedes only the old blur/output-baseline assertions that conflict with the new optical request. No device install, injection, restart or software-source publication is authorized by this build.
+The following historical 0.1.25–0.1.28 exact-output clauses remain the baseline except for this explicitly authorized override (Option B + strict zero-visual-change stutter/thermal optimization):
+- Remove all 4 background Gaussian passes, blur scratch textures/pipelines and the 25-tap rim-backdrop convolution; render directly from full-resolution sharp input in one composite pass.
+- Multiply refraction displacement amplitudes (`mergeParams.w`, `chainInner.x`, `glassOuter.x`) by 0.75.
+- Enable visible dark-edge and shadow contributions at 1.8× without altering 0.1.28 1.6× bright/highlight parameters: analytic AA dark rim contour (1.8×) in the derived shader before edge light/glow, inner ring shadow (`glassShadow.x = 0.06f * 1.8f`), and unclipped native host `CALayer` outer drop shadow (`0.10/0.14 × 1.8`, cached `shadowPath`, alpha-linked and restored on disable/safe-mode; Metal `glassShadow.y` remains 0).
+- Eliminate dead native-glass GPU shader work, per-frame Metal descriptor/merge-buffer churn, and per-layout SpringBoard main-thread KVC/selector allocations while preserving byte-exact GPU output vs an independent unoptimized oracle and all 0.1.28 theme-handoff/lifecycle semantics.
+- Keep all Vendor bytes, IPC, public ABI, settings (`enabledDock`), icons, gestures and geometry unchanged. All 028->029 frontend hunks are explicitly tracked and reversible to pinned 0.1.28/0.1.25 hashes. No device install, injection, restart or software-source publication is authorized by this build.
 
 ## Historical baseline
 

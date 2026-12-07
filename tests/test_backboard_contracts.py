@@ -44,9 +44,11 @@ class BackboardContracts(unittest.TestCase):
             self.assertNotIn(obsolete, src)
         self.assertEqual(src.count('renderCommandEncoderWithDescriptor:'), 1)
         self.assertEqual(src.count('drawPrimitives:'), 1)
-        self.assertIn('setFragmentTexture:sourceTexture atIndex:0', src)
-        self.assertIn('setFragmentTexture:sourceTexture atIndex:1', src)
-        self.assertIn('setFragmentTexture:sourceTexture atIndex:3', src)
+        self.assertIn('id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };', src)
+        self.assertIn('setFragmentTextures:textures withRange:NSMakeRange(0, 5)', src)
+        self.assertIn('gReusablePassDesc', src)
+        self.assertIn('gZeroMergeBuffer', src)
+        self.assertIn('setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1', src)
         self.assertIn('dstW = destinationTexture.width', src)
 
     def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):

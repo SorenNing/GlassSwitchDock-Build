@@ -26,7 +26,10 @@ class DockAppearance(unittest.TestCase):
     def test_027_to_028_only_explicit_lifecycle_hunks_changed(self):
         baseline = json.loads((ROOT / 'tests/baseline-025-optics.json').read_text())
         boundary = json.loads((ROOT / 'tests/baseline-027-to-028-lifecycle.json').read_text())
+        frontend029 = json.loads((ROOT / 'tests/baseline-028-to-029-frontend.json').read_text())
+        optics028 = json.loads((ROOT / 'tests/baseline-028-to-029-optics.json').read_text())
         self.assertEqual(boundary['schema'], 1)
+        self.assertEqual(frontend029['schema'], 1)
         self.assertEqual(set(baseline['lifecycle_files_027_to_028']), LIFECYCLE_FILES)
         self.assertEqual(set(boundary['files']), LIFECYCLE_FILES)
         self.assertFalse(LIFECYCLE_FILES & set(baseline['unchanged_files']))
@@ -34,6 +37,13 @@ class DockAppearance(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(patches, 'no unreviewed whole-file exemption')
                 restored = (ROOT / path).read_text()
+                if path in frontend029['files']:
+                    for patch in frontend029['files'][path]:
+                        self.assertNotEqual(patch['before'], patch['after'])
+                        self.assertEqual(restored.count(patch['after']), 1, path)
+                        restored = restored.replace(patch['after'], patch['before'], 1)
+                    self.assertEqual(hashlib.sha256(restored.encode()).hexdigest(),
+                                     optics028['unchanged_files'][path], path)
                 for patch in patches:
                     self.assertNotEqual(patch['before'], patch['after'])
                     self.assertEqual(restored.count(patch['after']), 1, path)

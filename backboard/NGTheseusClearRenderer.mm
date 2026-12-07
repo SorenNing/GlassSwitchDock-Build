@@ -41,7 +41,9 @@ static id<MTLDevice> gDevice = nil;
 static id<MTLLibrary> gEmbeddedLibrary = nil;
 static bool gEmbeddedAttempted = false;
 static id<MTLBuffer> gQuadBuffer = nil;
+static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
+static MTLRenderPassDescriptor *gReusablePassDesc = nil;
 static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
 
 static constexpr float kTintSpectrum = 0.5f;
@@ -56,7 +58,9 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;
     gQuadBuffer = nil;
+    gZeroMergeBuffer = nil;
     gClear1x1 = nil;
+    gReusablePassDesc = nil;
     gPipelinesByFormat = [NSMutableDictionary dictionary];
     gUniformCache.clear();
     gLastPipelines = {};
@@ -95,6 +99,15 @@ static id<MTLBuffer> EnsureQuadBufferLocked(id<MTLDevice> device) {
                                       length:sizeof(kVertices)
                                      options:MTLResourceStorageModeShared];
     return gQuadBuffer;
+}
+
+static id<MTLBuffer> EnsureZeroMergeBufferLocked(id<MTLDevice> device) {
+    if (gZeroMergeBuffer) return gZeroMergeBuffer;
+    static const NGTheseusMergeShape kZeroMergeShapes[8] = {};
+    gZeroMergeBuffer = [device newBufferWithBytes:kZeroMergeShapes
+                                           length:sizeof(kZeroMergeShapes)
+                                          options:MTLResourceStorageModeShared];
+    return gZeroMergeBuffer;
 }
 
 static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {
@@ -330,10 +343,11 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->mergeParams.w *= 0.75f;
     outParams->chainInner.x *= 0.75f;
     outParams->glassOuter.x *= 0.75f;
-    // 029追加授权: traditional contour/shade amplitudes only; bright lanes unchanged.
-    // The active native-glass dark band/shadow gains live in the derived shader.
+    // 029 Option B: visible inner dark-edge/ring-shadow amplitudes at 1.8x; bright lanes unchanged.
+    // External drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
     outParams->lensContour *= 1.8f;
     outParams->lensFall.z *= 1.8f;
+    outParams->glassShadow.x = 0.06f * 1.8f;
 }
 
 BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
@@ -377,7 +391,9 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
 
     PipelineSet pipes{};
     id<MTLBuffer> quadBuffer = nil;
+    id<MTLBuffer> zeroMergeBuffer = nil;
     id<MTLTexture> clearTex = nil;
+    MTLRenderPassDescriptor *finalPass = nil;
 
     {
         ScopedUnfairLock guard(&gRenderLock);
@@ -385,25 +401,35 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
         id<MTLLibrary> library = EnsureLibraryLocked(device, explicitLibrary);
         if (!library) return NO;
         quadBuffer = EnsureQuadBufferLocked(device);
+        zeroMergeBuffer = EnsureZeroMergeBufferLocked(device);
         clearTex = EnsureClearTextureLocked(device);
-        if (!quadBuffer || !clearTex) return NO;
+        if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
 
         if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
         uniforms = gUniformCache.get(uniformKey, BuildRenderUniformSet);
+        finalPass = gReusablePassDesc;
+        gReusablePassDesc = nil;
     }
 
-    // Original glass optics with only the rim-background convolution removed at shader generation.
+    // Original glass optics with Option B dark-edge/shadow and zero background blur.
     const NGTheseusGlassParams &params = uniforms.glass;
-    NGTheseusMergeShape mergeShapes[8];
-    memset(mergeShapes, 0, sizeof(mergeShapes));
 
-    MTLRenderPassDescriptor *finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
+    if (!finalPass) {
+        finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
+        finalPass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        finalPass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+        finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    }
     finalPass.colorAttachments[0].texture = destinationTexture;
-    finalPass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    finalPass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-    finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
 
     id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
+    finalPass.colorAttachments[0].texture = nil;
+    {
+        ScopedUnfairLock guard(&gRenderLock);
+        if (gDevice == device && !gReusablePassDesc) {
+            gReusablePassDesc = finalPass;
+        }
+    }
     if (!enc) return NO;
 
     double originX = dstW > srcW ? (double)(dstW - srcW) * 0.5 : 0.0;
@@ -413,13 +439,10 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
 
     [enc setRenderPipelineState:pipes.composite];
     [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-    [enc setFragmentTexture:sourceTexture atIndex:0];
-    [enc setFragmentTexture:sourceTexture atIndex:1];
-    [enc setFragmentTexture:clearTex atIndex:2];
-    [enc setFragmentTexture:sourceTexture atIndex:3];
-    [enc setFragmentTexture:clearTex atIndex:4];
+    id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };
+    [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
     [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
-    [enc setFragmentBytes:mergeShapes length:sizeof(mergeShapes) atIndex:1];
+    [enc setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
     return YES;
@@ -431,7 +454,9 @@ void NGTheseusRendererShutdown(void) {
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;
     gQuadBuffer = nil;
+    gZeroMergeBuffer = nil;
     gClear1x1 = nil;
+    gReusablePassDesc = nil;
     gPipelinesByFormat = nil;
     gUniformCache.clear();
     gLastPipelines = {};
