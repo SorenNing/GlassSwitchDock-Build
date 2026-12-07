@@ -113,9 +113,15 @@ def validate(path):
             if not (evidence.get('cases') == 12 and evidence.get('edgeGlowMultiplier') == 0.6 and
                     type(evidence.get('differentBytesFromFullGlow')) is int and evidence['differentBytesFromFullGlow'] > 0 and
                     type(evidence.get('dimmerGlowPixels')) is int and evidence['dimmerGlowPixels'] > 0 and
-                    evidence.get('brighterGlowPixels') == 0 and
+                    evidence.get('significantBrighterGlowPixels') == 0 and
+                    isinstance(evidence.get('maxBrighterJump255'), (int, float)) and
+                    evidence['maxBrighterJump255'] <= 0.5 and
                     evidence.get('nativeNegative') == 'reference029-fullglow.metallib'):
                 errors.append('invalid edge-glow reduction negative-control evidence')
+        if check.get('id') == 'backboard.gpu.optics029_face_alpha_rim_health':
+            ratio = evidence.get('rimGlowReductionRatio')
+            if not (isinstance(ratio, (int, float)) and 0.35 <= ratio <= 0.45):
+                errors.append('invalid 40% rim glow reduction ratio')
         if check.get('id', '').startswith('screenshot.'):
             png(evidence.get('file', ''))
         if check.get('id', '').endswith('backdrop_change_changes_real_gpu_pixels'):

@@ -539,7 +539,8 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     BOOL exact029 = YES;
     unsigned comparedScenes = 0;
     uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0, darkerPixels = 0;
-    uint64_t glowDeltaBytes = 0, dimmerGlowPixels = 0, brighterGlowPixels = 0;
+    uint64_t glowDeltaBytes = 0, dimmerGlowPixels = 0, significantBrighterGlowPixels = 0;
+    double maxBrighterJump255 = 0.0;
     NSDictionary *firstMismatch = nil;
     unsigned sharpScenes = 0;
     double minSharpContrast = 255.0;
@@ -604,8 +605,13 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             if (checkGlowDimming && actualPixels[px + 3] >= 200 && fullGlowPixels[px + 3] >= 200) {
                 int aL = (int)actualPixels[px + 2] * 213 + (int)actualPixels[px + 1] * 715 + (int)actualPixels[px + 0] * 72;
                 int fL = (int)fullGlowPixels[px + 2] * 213 + (int)fullGlowPixels[px + 1] * 715 + (int)fullGlowPixels[px + 0] * 72;
-                if (aL < fL) ++dimmerGlowPixels;
-                else if (aL > fL) ++brighterGlowPixels;
+                if (aL < fL) {
+                    ++dimmerGlowPixels;
+                } else if (aL > fL) {
+                    double jump255 = (double)(aL - fL) / 1000.0;
+                    if (jump255 > maxBrighterJump255) maxBrighterJump255 = jump255;
+                    if (aL > fL + 500) ++significantBrighterGlowPixels;
+                }
             }
         }
         if (i == 8 || i == 9) {
@@ -641,10 +647,13 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                    @"darkerPixelsFromUndimmed": @(darkerPixels),
                    @"darkContributionMultiplier": @1.8, @"ringShadowMultiplier": @1.44,
                    @"nativeNegative": @"reference029-undimmed.metallib"}];
-    [r check:comparedScenes == 12 && glowDeltaBytes > 0 && dimmerGlowPixels > 0 && brighterGlowPixels == 0
+    [r check:comparedScenes == 12 && glowDeltaBytes > 0 && dimmerGlowPixels > 0 &&
+              significantBrighterGlowPixels == 0 && maxBrighterJump255 <= 0.5
         name:@"backboard.gpu.edge_glow_reduced40_verified"
         evidence:@{@"cases": @(comparedScenes), @"differentBytesFromFullGlow": @(glowDeltaBytes),
-                   @"dimmerGlowPixels": @(dimmerGlowPixels), @"brighterGlowPixels": @(brighterGlowPixels),
+                   @"dimmerGlowPixels": @(dimmerGlowPixels),
+                   @"significantBrighterGlowPixels": @(significantBrighterGlowPixels),
+                   @"maxBrighterJump255": @(maxBrighterJump255),
                    @"edgeGlowMultiplier": @0.6, @"nativeNegative": @"reference029-fullglow.metallib"}];
 
     // Flat center/alpha/bright-rim health with an original NGClearDockView snapshot
@@ -678,7 +687,8 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             NSUInteger oh = [origSnap[@"height"] unsignedIntegerValue];
             BOOL parityChecked = NO;
             double maxFaceErr255 = 999.0;
-            int rimLuma = 0, centerLuma = 0;
+            int rimLuma = 0, centerLuma = 0, fullRimLuma = 0;
+            double rimGlowReductionRatio = 0.0;
             if ([origSnap[@"ready"] boolValue] && ow >= 100 && oh >= 40) {
                 MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                               width:ow height:oh mipmapped:NO];
@@ -695,13 +705,16 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                 }
                 [flatSrc replaceRegion:MTLRegionMake2D(0, 0, ow, oh) mipmapLevel:0 withBytes:flat.data() bytesPerRow:ow * 4];
                 id<MTLTexture> bbOut = NGMakeDestinationTexture(device, ow, oh);
+                id<MTLTexture> bbOutFull = NGMakeDestinationTexture(device, ow, oh);
                 NGDockGeometryState parityGeo = { 358.0f, 88.0f, 30.0f, (float)ow / 358.0f, false, false, true };
                 id<MTLCommandBuffer> cbP = [queue commandBuffer];
                 BOOL okP = NGTheseusRenderToDestination(device, library, cbP, flatSrc, bbOut, &parityGeo, false);
+                BOOL okPF = NGReference029RenderToDestination(device, fullGlowLibrary, cbP, flatSrc, bbOutFull, &parityGeo, false);
                 [cbP commit];
                 [cbP waitUntilCompleted];
-                if (okP && cbP.status == MTLCommandBufferStatusCompleted) {
+                if (okP && okPF && cbP.status == MTLCommandBufferStatusCompleted) {
                     auto bbPx = NGReadTextureBGRA(bbOut);
+                    auto bbFullPx = NGReadTextureBGRA(bbOutFull);
                     NGWriteBGRAPNG(bbPx.data(), ow, oh, [r.output stringByAppendingPathComponent:@"backboard-theseus-clear.png"]);
                     // Analytical iOS 17 (.iOS27) GlassRim.clear face: black=0.125, white=1.08, saturation=1.06, maxLuma=1.0
                     double luma = 0.2126 * inR + 0.7152 * inG + 0.0722 * inB;
@@ -720,21 +733,31 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                     centerLuma = (int)lround(0.2126 * bbPx[ck + 2] + 0.7152 * bbPx[ck + 1] + 0.0722 * bbPx[ck + 0]);
 
                     // Sample top border rim band (~1-2 px inside top center edge)
-                    int maxRim = 0;
+                    int maxRim = 0, maxFullRim = 0;
                     for (NSUInteger ry = 0; ry < MIN((NSUInteger)8, oh / 4); ++ry) {
                         size_t rk = (ry * ow + (ow / 2)) * 4;
                         if (bbPx[rk + 3] >= 200) {
                             int rl = (int)lround(0.2126 * bbPx[rk + 2] + 0.7152 * bbPx[rk + 1] + 0.0722 * bbPx[rk + 0]);
                             if (rl > maxRim) maxRim = rl;
                         }
+                        if (bbFullPx[rk + 3] >= 200) {
+                            int frl = (int)lround(0.2126 * bbFullPx[rk + 2] + 0.7152 * bbFullPx[rk + 1] + 0.0722 * bbFullPx[rk + 0]);
+                            if (frl > maxFullRim) maxFullRim = frl;
+                        }
                     }
                     rimLuma = maxRim;
-                    parityChecked = (maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma);
+                    fullRimLuma = maxFullRim;
+                    rimGlowReductionRatio = (fullRimLuma > centerLuma)
+                        ? (double)(fullRimLuma - rimLuma) / (double)(fullRimLuma - centerLuma)
+                        : 0.0;
+                    parityChecked = (maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma) &&
+                                    (rimGlowReductionRatio >= 0.35) && (rimGlowReductionRatio <= 0.45);
                 }
             }
             [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
                 name:@"backboard.gpu.optics029_face_alpha_rim_health"
             evidence:@{@"maxFaceErr255": @(maxFaceErr255), @"centerLuma": @(centerLuma), @"rimLuma": @(rimLuma),
+                       @"fullRimLuma": @(fullRimLuma), @"rimGlowReductionRatio": @(rimGlowReductionRatio),
                        @"origMeta": origMeta ?: @{}, @"origSnap": origSnap ?: @{}}];
             NGTheseusRendererShutdown();
             completion();

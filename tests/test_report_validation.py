@@ -80,4 +80,24 @@ class ReportValidation(unittest.TestCase):
                             'checks':[{'id':check_id,'passed':True,'evidence':valid}]})
         self.assertNotIn('invalid 029 independent GPU evidence: '+check_id,result['errors'])
 
+    def test_edge_glow_reduction_evidence_requires_ratio_and_no_overshoot(self):
+        good_glow={'cases':12,'edgeGlowMultiplier':0.6,'differentBytesFromFullGlow':500000,
+                   'dimmerGlowPixels':200000,'significantBrighterGlowPixels':0,'maxBrighterJump255':0.213,
+                   'nativeNegative':'reference029-fullglow.metallib'}
+        for bad in (dict(good_glow, significantBrighterGlowPixels=1), dict(good_glow, maxBrighterJump255=0.8)):
+            result=self.verify({'schema':1,'status':'passed','failures':0,
+                                'checks':[{'id':'backboard.gpu.edge_glow_reduced40_verified','passed':True,'evidence':bad}]})
+            self.assertIn('invalid edge-glow reduction negative-control evidence',result['errors'])
+        good_health={'maxFaceErr255':0.45,'centerLuma':150,'rimLuma':191,'fullRimLuma':218,'rimGlowReductionRatio':0.397}
+        for bad_ratio in (0.206, 0.55, None):
+            result=self.verify({'schema':1,'status':'passed','failures':0,
+                                'checks':[{'id':'backboard.gpu.optics029_face_alpha_rim_health','passed':True,
+                                           'evidence':dict(good_health, rimGlowReductionRatio=bad_ratio)}]})
+            self.assertIn('invalid 40% rim glow reduction ratio',result['errors'])
+        ok=self.verify({'schema':1,'status':'passed','failures':0,
+                        'checks':[{'id':'backboard.gpu.edge_glow_reduced40_verified','passed':True,'evidence':good_glow},
+                                  {'id':'backboard.gpu.optics029_face_alpha_rim_health','passed':True,'evidence':good_health}]})
+        self.assertNotIn('invalid edge-glow reduction negative-control evidence',ok['errors'])
+        self.assertNotIn('invalid 40% rim glow reduction ratio',ok['errors'])
+
 if __name__=='__main__': unittest.main()

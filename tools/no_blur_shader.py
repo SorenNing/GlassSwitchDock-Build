@@ -138,8 +138,11 @@ NEW_LIGHT_BLOCK = '''    // Option B: dark-edge contour at 1.8x before -40% (0.6
                 + glassLight(s, fw, lineHeight, GLASS_LINE_COS, 0.0, GLASS_LINE_CURVATURE, -up)
                 + glassLight(s, fw, glowHeight, GLASS_GLOW_COS, GLASS_GLOW_REMAP, -1.0, up)
                 + glassLight(s, fw, glowHeight, GLASS_GLOW_COS, GLASS_GLOW_REMAP, -1.0, -up);
-        light *= 0.6f;
-        color += light * (glassVibrancy(color, params.glassHighlight) - color);
+        if (light > 0.0f) {
+            float3 glowed = clamp(color + light * (glassVibrancy(color, params.glassHighlight) - color), 0.0f, 1.0f);
+            float3 baseClamped = clamp(color, 0.0f, 1.0f);
+            color = mix(baseClamped, glowed, 0.6f);
+        }
     }'''
 
 OLD_CHAIN_NORMALS = '''                    float2 nq = chainNormal(q, scaledCenter, warpHalf, r, nTop, nTip, oval);

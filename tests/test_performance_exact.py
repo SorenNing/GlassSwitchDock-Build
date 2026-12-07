@@ -194,6 +194,7 @@ class ExactPerformance(unittest.TestCase):
         self.assertIn('[origMeta[@"matchesClearExceptSideBandBias"] boolValue]', source)
         self.assertIn('backboard.gpu.optics029_high_frequency_no_blur', source)
         self.assertIn('backboard.gpu.edge_glow_reduced40_verified', source)
+        self.assertIn('rimGlowReductionRatio', source)
         self.assertIn('reference029-fullglow', source)
         self.assertIn('0.144', source)
         self.assertIn('0.2016', source)

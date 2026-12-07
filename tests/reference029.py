@@ -114,9 +114,12 @@ def reference_shader(original, dark80=True, glow_reduced40=True):
         )
     source = source.replace('    float s = -frameD;', shade_stmt, 1)
     if glow_reduced40:
-        source = source.replace(
-            glow_anchor,
-            '    light *= 0.6f;\n' + glow_anchor,
-            1,
+        reduced_glow = (
+            '    if (light > 0.0f) {\n'
+            '        float3 glowed = clamp(color + light * (glassVibrancy(color, params.glassHighlight) - color), 0.0f, 1.0f);\n'
+            '        float3 baseClamped = clamp(color, 0.0f, 1.0f);\n'
+            '        color = mix(baseClamped, glowed, 0.6f);\n'
+            '    }'
         )
+        source = source.replace(glow_anchor, reduced_glow, 1)
     return source

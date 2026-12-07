@@ -7,7 +7,7 @@ Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested 0
 ## 0.1.30 — edge glow -40% and shadows -20%
 
 Authorized relative to released 0.1.29:
-- **Edge glow -40%**: scale the `glassRimComposite` edge line/inner-glow factor `light` by **0.6** in the derived Metal shader (`light *= 0.6f`) before `glassVibrancy(color, params.glassHighlight)`, reducing edge glow linearly across light, colored and dark backgrounds without distorting hue or glow band width.
+- **Edge glow -40%**: scale the visible clamped `glassRimComposite` glow delta by **0.6** (`mix(clamp(color, 0, 1), clamp(color + light * (glassVibrancy(...) - color), 0, 1), 0.6f)` when `light > 0`) in the derived Metal shader, avoiding highlight over-extrapolation clamping and achieving a linear ~40% edge glow reduction across light, colored and dark backgrounds without distorting hue or glow band width.
 - **Shadows -20%**: multiply both active shadow strengths by **0.8** relative to `0.1.29` — native Metal inner ring shadow (`glassShadow.x = 0.06 × 1.8 × 0.8 = 0.0864`) and SpringBoard unclipped host `CALayer` outer drop shadow (`opacity = 0.10 × 1.8 × 0.8 = 0.144` light / `0.14 × 1.8 × 0.8 = 0.2016` dark; `shadowRadius = 8.0`, `shadowOffset = (0, 6.0)` preserved). Analytic `1.8×` dark-edge rim contour (`ngDockPlatterShadeAlpha`), zero background blur, `-25%` refraction, all GPU/CPU stutter-thermal optimizations, `0.1.28` theme handoff, Vendor bytes and IPC remain unchanged.
 
 ## 0.1.29 — Option B visible dark edge/shadow (×1.8), zero blur, -25% refraction and strict stutter/thermal optimization
