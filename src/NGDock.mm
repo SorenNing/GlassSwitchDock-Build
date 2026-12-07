@@ -378,7 +378,7 @@ static UIView *NGDockBackground(UIView *dock) {
 
 static float NGDockTargetShadowOpacity(BOOL isDark, CGFloat alpha) {
     CGFloat clamped = fmin(fmax(alpha, 0.0), 1.0);
-    return (float)((isDark ? 0.14 : 0.10) * 1.8 * clamped);
+    return (float)((isDark ? 0.14 : 0.10) * 1.8 * 0.8 * clamped);
 }
 
 static void NGDockRestoreShadow(NGDockBinding *binding) {

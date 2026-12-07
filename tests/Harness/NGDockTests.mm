@@ -146,11 +146,11 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
                    [diag[@"backdropBelowNative"] boolValue];
     [r check:mounted name:[prefix stringByAppendingString:@".zero_sampling_cabackdrop_mounted"] evidence:diag];
 
-    // Option B unclipped native outer drop shadow (1.8x gain, cached shadowPath, scales with alpha).
+    // Option B unclipped native outer drop shadow (1.8x * 0.8 = 1.44x, cached shadowPath, scales with alpha).
     BOOL shadowMounted = [diag[@"shadowApplied"] boolValue] &&
                          [diag[@"shadowPathPresent"] boolValue] &&
                          [diag[@"shadowHostUnclipped"] boolValue] &&
-                         fabs([diag[@"shadowOpacity"] doubleValue] - 0.18) < 0.005 &&
+                         fabs([diag[@"shadowOpacity"] doubleValue] - 0.144) < 0.005 &&
                          fabs([diag[@"shadowRadius"] doubleValue] - 8.0) < 0.01 &&
                          fabs([diag[@"shadowOffsetY"] doubleValue] - 6.0) < 0.01;
     NGDockHandleBackgroundAlpha(dock, 0.35);
@@ -158,8 +158,8 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
     NGDockHandleBackgroundAlpha(dock, 0.0);
     double shadowZeroOp = [NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue];
     NGDockHandleBackgroundAlpha(dock, 1.0);
-    BOOL shadowScaledOK = fabs(shadowFadedOp - (0.18 * 0.35)) < 0.005 && shadowZeroOp < 0.001 &&
-                          fabs([NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue] - 0.18) < 0.005;
+    BOOL shadowScaledOK = fabs(shadowFadedOp - (0.144 * 0.35)) < 0.005 && shadowZeroOp < 0.001 &&
+                          fabs([NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue] - 0.144) < 0.005;
     [r check:shadowMounted && shadowScaledOK
         name:[prefix stringByAppendingString:@".outer_drop_shadow_180_and_alpha_scaled"]
     evidence:@{@"mounted": @(shadowMounted), @"fadedOpacity": @(shadowFadedOp),
@@ -368,7 +368,7 @@ static void NGRunDockLifecycleForClass(NGRecorder *r, UIView *root, Class dockCl
     NGSetTestBackboardReadyState(NG_DOCK_READY_IDENTITY_HOOKED);
     NGPump(0.02);
     BOOL safeRecovered = [NGDockDiagnostics(dock)[@"active"] boolValue] && dock.backgroundView.alpha == 0.0 && dock.backgroundView.hidden &&
-                         [NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue] > 0.10;
+                         fabs([NGDockDiagnostics(dock)[@"shadowOpacity"] doubleValue] - 0.2016) < 0.005;
     [r check:safeRestored && safeRecovered name:[prefix stringByAppendingString:@".safemode_restores_native_background"]
        evidence:@{@"restored": @(safeRestored), @"recovered": @(safeRecovered)}];
 
@@ -408,14 +408,17 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     NSURL *libURL = [NGBundleResources() URLForResource:@"no-blur" withExtension:@"metallib"];
     NSURL *referenceURL = [NGBundleResources() URLForResource:@"reference029" withExtension:@"metallib"];
     NSURL *undimmedURL = [NGBundleResources() URLForResource:@"reference029-undimmed" withExtension:@"metallib"];
+    NSURL *fullGlowURL = [NGBundleResources() URLForResource:@"reference029-fullglow" withExtension:@"metallib"];
     NSError *err = nil;
     id<MTLLibrary> library = libURL ? [device newLibraryWithURL:libURL error:&err] : nil;
     id<MTLLibrary> referenceLibrary = referenceURL ? [device newLibraryWithURL:referenceURL error:&err] : nil;
     id<MTLLibrary> undimmedLibrary = undimmedURL ? [device newLibraryWithURL:undimmedURL error:&err] : nil;
-    [r check:device && queue && library && referenceLibrary && undimmedLibrary name:@"backboard.gpu.library_ready"
+    id<MTLLibrary> fullGlowLibrary = fullGlowURL ? [device newLibraryWithURL:fullGlowURL error:&err] : nil;
+    [r check:device && queue && library && referenceLibrary && undimmedLibrary && fullGlowLibrary name:@"backboard.gpu.library_ready"
         evidence:@{@"production": @"no-blur.metallib", @"oracle": @"reference029.metallib",
-                   @"negative": @"reference029-undimmed.metallib", @"error": err.description ?: @"none"}];
-    if (!device || !queue || !library || !referenceLibrary || !undimmedLibrary) {
+                   @"negative": @"reference029-undimmed.metallib", @"glowNegative": @"reference029-fullglow.metallib",
+                   @"error": err.description ?: @"none"}];
+    if (!device || !queue || !library || !referenceLibrary || !undimmedLibrary || !fullGlowLibrary) {
         completion();
         return;
     }
@@ -536,6 +539,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     BOOL exact029 = YES;
     unsigned comparedScenes = 0;
     uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0, darkerPixels = 0;
+    uint64_t glowDeltaBytes = 0, dimmerGlowPixels = 0, brighterGlowPixels = 0;
     NSDictionary *firstMismatch = nil;
     unsigned sharpScenes = 0;
     double minSharpContrast = 255.0;
@@ -550,6 +554,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         id<MTLTexture> current = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         id<MTLTexture> expectedOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         id<MTLTexture> undimmedOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
+        id<MTLTexture> fullGlowOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         float scaleNow = (i % 3 == 0) ? 2.0f : 3.0f;
         BOOL capsule = (i % 3 == 1);
         NGDockGeometryState stateNow = {ew / scaleNow, eh / scaleNow,
@@ -558,13 +563,16 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         BOOL expectedOK = NGReference029RenderToDestination(device, referenceLibrary, comparison, input, expectedOutput, &stateNow, (i & 1));
         BOOL currentOK = NGTheseusRenderToDestination(device, library, comparison, input, current, &stateNow, (i & 1));
         BOOL undimmedOK = NGReference029RenderToDestination(device, undimmedLibrary, comparison, input, undimmedOutput, &stateNow, (i & 1));
+        BOOL fullGlowOK = NGReference029RenderToDestination(device, fullGlowLibrary, comparison, input, fullGlowOutput, &stateNow, (i & 1));
         [comparison commit];
         [comparison waitUntilCompleted];
-        if (!expectedOK || !currentOK || !undimmedOK || comparison.status != MTLCommandBufferStatusCompleted) { exact029 = NO; continue; }
+        if (!expectedOK || !currentOK || !undimmedOK || !fullGlowOK || comparison.status != MTLCommandBufferStatusCompleted) { exact029 = NO; continue; }
         auto expectedPixels = NGReadTextureBGRA(expectedOutput);
         auto actualPixels = NGReadTextureBGRA(current);
         auto undimmedPixels = NGReadTextureBGRA(undimmedOutput);
-        if (expectedPixels.empty() || expectedPixels.size() != actualPixels.size() || undimmedPixels.size() != actualPixels.size()) { exact029 = NO; continue; }
+        auto fullGlowPixels = NGReadTextureBGRA(fullGlowOutput);
+        if (expectedPixels.empty() || expectedPixels.size() != actualPixels.size() ||
+            undimmedPixels.size() != actualPixels.size() || fullGlowPixels.size() != actualPixels.size()) { exact029 = NO; continue; }
         ++comparedScenes;
         comparedBytes += expectedPixels.size();
         for (size_t j = 0; j < expectedPixels.size(); ++j) {
@@ -584,12 +592,20 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                 }
             }
             if (undimmedPixels[j] != actualPixels[j]) ++darkDeltaBytes;
+            if (fullGlowPixels[j] != actualPixels[j]) ++glowDeltaBytes;
         }
+        BOOL checkGlowDimming = (i % 2 == 0) || (i == 8) || (i == 9);
         for (size_t px = 0; px + 3 < actualPixels.size(); px += 4) {
             if (actualPixels[px + 3] >= 200 && undimmedPixels[px + 3] >= 200) {
                 int aL = (int)actualPixels[px + 2] * 213 + (int)actualPixels[px + 1] * 715 + (int)actualPixels[px + 0] * 72;
                 int uL = (int)undimmedPixels[px + 2] * 213 + (int)undimmedPixels[px + 1] * 715 + (int)undimmedPixels[px + 0] * 72;
                 if (aL < uL) ++darkerPixels;
+            }
+            if (checkGlowDimming && actualPixels[px + 3] >= 200 && fullGlowPixels[px + 3] >= 200) {
+                int aL = (int)actualPixels[px + 2] * 213 + (int)actualPixels[px + 1] * 715 + (int)actualPixels[px + 0] * 72;
+                int fL = (int)fullGlowPixels[px + 2] * 213 + (int)fullGlowPixels[px + 1] * 715 + (int)fullGlowPixels[px + 0] * 72;
+                if (aL < fL) ++dimmerGlowPixels;
+                else if (aL > fL) ++brighterGlowPixels;
             }
         }
         if (i == 8 || i == 9) {
@@ -607,7 +623,8 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     NSMutableDictionary *exactEvidence = [@{
         @"scenes": @12, @"comparedScenes": @(comparedScenes),
         @"expectedRenderer": @"NGReference029(frozen028)", @"lightingGain": @1.6,
-        @"refractionGain": @0.75, @"darkShadowGain": @1.8,
+        @"edgeGlowGain": @0.6, @"shadowGainFrom029": @0.8,
+        @"refractionGain": @0.75, @"darkShadowGain": @1.44, @"darkRimGain": @1.8,
         @"backgroundBlur": @NO, @"comparedBytes": @(comparedBytes),
         @"differentBytes": @(differentBytes),
     } mutableCopy];
@@ -622,7 +639,13 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         name:@"backboard.gpu.dark80_native_contribution_verified"
         evidence:@{@"cases": @(comparedScenes), @"differentBytesFromUndimmed": @(darkDeltaBytes),
                    @"darkerPixelsFromUndimmed": @(darkerPixels),
-                   @"darkContributionMultiplier": @1.8, @"nativeNegative": @"reference029-undimmed.metallib"}];
+                   @"darkContributionMultiplier": @1.8, @"ringShadowMultiplier": @1.44,
+                   @"nativeNegative": @"reference029-undimmed.metallib"}];
+    [r check:comparedScenes == 12 && glowDeltaBytes > 0 && dimmerGlowPixels > 0 && brighterGlowPixels == 0
+        name:@"backboard.gpu.edge_glow_reduced40_verified"
+        evidence:@{@"cases": @(comparedScenes), @"differentBytesFromFullGlow": @(glowDeltaBytes),
+                   @"dimmerGlowPixels": @(dimmerGlowPixels), @"brighterGlowPixels": @(brighterGlowPixels),
+                   @"edgeGlowMultiplier": @0.6, @"nativeNegative": @"reference029-fullglow.metallib"}];
 
     // Flat center/alpha/bright-rim health with an original NGClearDockView snapshot
     // for metadata/readiness only; this is NOT whole-image parity with unadjusted 025.

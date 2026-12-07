@@ -1,6 +1,6 @@
 Package: com.ning.glassswitchdock
 Name: 液态dock
-Version: 0.1.29
+Version: 0.1.30
 Architecture: iphoneos-arm64e
 Description: Zero-sampling real-time Theseus Clear glass background for the iOS Dock via backboardd Metal filter.
 Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader

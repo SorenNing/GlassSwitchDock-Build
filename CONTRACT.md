@@ -1,10 +1,11 @@
 # Exact-output Dock build contract
 
-## Current 0.1.29 scoped override
-The following historical 0.1.25–0.1.28 exact-output clauses remain the baseline except for this explicitly authorized override (Option B + strict zero-visual-change stutter/thermal optimization):
+## Current 0.1.30 scoped override
+The following historical 0.1.25–0.1.29 exact-output clauses remain the baseline except for this explicitly authorized override (Option B + 0.1.30 edge glow -40%, shadows -20%, and strict zero-visual-change stutter/thermal optimization):
 - Remove all 4 background Gaussian passes, blur scratch textures/pipelines and the 25-tap rim-backdrop convolution; render directly from full-resolution sharp input in one composite pass.
 - Multiply refraction displacement amplitudes (`mergeParams.w`, `chainInner.x`, `glassOuter.x`) by 0.75.
-- Enable visible dark-edge and shadow contributions at 1.8× without altering 0.1.28 1.6× bright/highlight parameters: analytic AA dark rim contour (1.8×) in the derived shader before edge light/glow, inner ring shadow (`glassShadow.x = 0.06f * 1.8f`), and unclipped native host `CALayer` outer drop shadow (`0.10/0.14 × 1.8`, cached `shadowPath`, alpha-linked and restored on disable/safe-mode; Metal `glassShadow.y` remains 0).
+- Scale edge line/inner-glow mix `light` by 0.6 (`-40%`) in the derived shader before `glassVibrancy(color, params.glassHighlight)`.
+- Scale both active shadow strengths by 0.8 (`-20%` vs 0.1.29): inner ring shadow (`glassShadow.x = 0.06f * 1.8f * 0.8f = 0.0864f`) and unclipped native host `CALayer` outer drop shadow (`0.10/0.14 × 1.8 × 0.8 = 0.144/0.2016`, cached `shadowPath`, alpha-linked and restored on disable/safe-mode; Metal `glassShadow.y` remains 0), while retaining the analytic AA dark rim contour (`1.8×`) before edge light/glow.
 - Eliminate dead native-glass GPU shader work, per-frame Metal descriptor/merge-buffer churn, and per-layout SpringBoard main-thread KVC/selector allocations while preserving byte-exact GPU output vs an independent unoptimized oracle and all 0.1.28 theme-handoff/lifecycle semantics.
 - Keep all Vendor bytes, IPC, public ABI, settings (`enabledDock`), icons, gestures and geometry unchanged. All 028->029 frontend hunks are explicitly tracked and reversible to pinned 0.1.28/0.1.25 hashes. No device install, injection, restart or software-source publication is authorized by this build.
 

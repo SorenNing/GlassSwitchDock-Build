@@ -343,11 +343,12 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->mergeParams.w *= 0.75f;
     outParams->chainInner.x *= 0.75f;
     outParams->glassOuter.x *= 0.75f;
-    // 029 Option B: visible inner dark-edge/ring-shadow amplitudes at 1.8x; bright lanes unchanged.
-    // External drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
+    // 029 Option B + 0.1.30 (-20% shadow): inner ring shadow at 0.06 * 1.8 * 0.8 = 0.0864;
+    // outer drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
+    // Edge glow (-40%, light *= 0.6f) is applied in the derived Metal shader.
     outParams->lensContour *= 1.8f;
     outParams->lensFall.z *= 1.8f;
-    outParams->glassShadow.x = 0.06f * 1.8f;
+    outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
 }
 
 BOOL NGTheseusRenderToDestination(id<MTLDevice> device,

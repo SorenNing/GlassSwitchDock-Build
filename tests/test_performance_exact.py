@@ -36,11 +36,12 @@ OPTICS029_BLOCK = """    // 0.1.29: scale displacement amplitudes, NOT falloff h
     outParams->mergeParams.w *= 0.75f;
     outParams->chainInner.x *= 0.75f;
     outParams->glassOuter.x *= 0.75f;
-    // 029 Option B: visible inner dark-edge/ring-shadow amplitudes at 1.8x; bright lanes unchanged.
-    // External drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
+    // 029 Option B + 0.1.30 (-20% shadow): inner ring shadow at 0.06 * 1.8 * 0.8 = 0.0864;
+    // outer drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
+    // Edge glow (-40%, light *= 0.6f) is applied in the derived Metal shader.
     outParams->lensContour *= 1.8f;
     outParams->lensFall.z *= 1.8f;
-    outParams->glassShadow.x = 0.06f * 1.8f;
+    outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
 """
 COMPAT029 = '    // Kept for ABI compatibility; 029 never enables background Gaussian sampling.\n    (void)hasCoarseBlur;\n'
 
@@ -192,6 +193,10 @@ class ExactPerformance(unittest.TestCase):
         self.assertIn('(maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma)', source)
         self.assertIn('[origMeta[@"matchesClearExceptSideBandBias"] boolValue]', source)
         self.assertIn('backboard.gpu.optics029_high_frequency_no_blur', source)
+        self.assertIn('backboard.gpu.edge_glow_reduced40_verified', source)
+        self.assertIn('reference029-fullglow', source)
+        self.assertIn('0.144', source)
+        self.assertIn('0.2016', source)
         self.assertNotIn('backboard.gpu.light60_expected_byte_exact_12_scenes', source)
 
     def test_real_029_params_match_independent_frozen028_bytes_100000(self):

@@ -127,7 +127,7 @@ static void ApplyIndependent029Expectation(NGTheseusGlassParams &expected) {
     expected.glassOuter.x *= 0.75f;
     expected.lensContour *= 1.8f;
     expected.lensFall.z *= 1.8f;
-    expected.glassShadow.x = 0.06f * 1.8f;
+    expected.glassShadow.x = 0.06f * 1.8f * 0.8f;
 }
 
 static constexpr size_t k029Offsets[] = {
@@ -211,7 +211,7 @@ int main() {
                 Require88pt3x(brightnessCheck, dark, capsule, false);
                 assert(actual.lensContour == frozen28.lensContour*1.8f);
                 assert(actual.lensFall.z == frozen28.lensFall.z*1.8f);
-                assert(actual.glassShadow.x == 0.06f * 1.8f);
+                assert(actual.glassShadow.x == 0.06f * 1.8f * 0.8f);
                 assert(BitsAt(actual, offsetof(NGTheseusGlassParams, glassShadow) + sizeof(float)) == 0);
                 assert(actual.chainInner.x == (0.65f * 88.f) * 3.f * 0.75f);
                 assert(actual.chainInner.y == 20.f * 3.f);

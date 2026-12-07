@@ -73,7 +73,7 @@ NEW_BAND_ORACLE = '''    (void)halfBack;
     }'''
 
 
-def reference_shader(original, dark80=True):
+def reference_shader(original, dark80=True, glow_reduced40=True):
     if hashlib.sha256(original.encode()).hexdigest() != '608b0a6dd118a035c72c84009b56233d69e42b3020e95e9b184e72bf250db3fd':
         raise ValueError('reference requires original immutable shader')
     start = original.index('static float3 glassHalfResBackdrop(')
@@ -88,10 +88,12 @@ def reference_shader(original, dark80=True):
     assert source.count('static half4 glassRimComposite(') == 1
     assert source.count(OLD_BAND) == 1
     assert source.count('    float s = -frameD;') == 1
+    glow_anchor = '    color += light * (glassVibrancy(color, params.glassHighlight) - color);'
+    assert source.count(glow_anchor) == 1
     source = source.replace('static half4 glassRimComposite(', DARK_HELPER_ORACLE + 'static half4 glassRimComposite(', 1)
     source = source.replace(OLD_BAND, NEW_BAND_ORACLE, 1)
     if dark80:
-        # 1.8x Option B dark-edge contour; params.glassShadow.x already holds 0.06f * 1.8f.
+        # 1.8x Option B dark-edge contour; params.glassShadow.x already holds 0.06f * 1.8f * 0.8f.
         shade_stmt = (
             '    float shadeAlpha = ngOracleShade(frameD, n.x, n.y, params.glassHighlight.w < 0.5);\n'
             '    color *= 1.0 - clamp(shadeAlpha * 1.8f, 0.0f, 1.0f);\n'
@@ -102,7 +104,7 @@ def reference_shader(original, dark80=True):
         assert source.count('params.glassShadow.x * clamp(ring, 0.0, 1.0)') == 1
         source = source.replace(
             'params.glassShadow.x * clamp(ring, 0.0, 1.0)',
-            '(params.glassShadow.x / 1.8f) * clamp(ring, 0.0, 1.0)',
+            '(params.glassShadow.x / (1.8f * 0.8f)) * clamp(ring, 0.0, 1.0)',
             1,
         )
         shade_stmt = (
@@ -111,4 +113,10 @@ def reference_shader(original, dark80=True):
             '    float s = -frameD;'
         )
     source = source.replace('    float s = -frameD;', shade_stmt, 1)
+    if glow_reduced40:
+        source = source.replace(
+            glow_anchor,
+            '    light *= 0.6f;\n' + glow_anchor,
+            1,
+        )
     return source

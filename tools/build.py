@@ -203,6 +203,7 @@ class Build:
             spec.loader.exec_module(reference)
             variants.append(('reference029', reference.reference_shader(original)))
             variants.append(('reference029-undimmed', reference.reference_shader(original, dark80=False)))
+            variants.append(('reference029-fullglow', reference.reference_shader(original, dark80=True, glow_reduced40=False)))
         for name, text in variants:
             shader = self.obj / (name + '.metal')
             shader.write_text(text)

@@ -62,12 +62,14 @@ class ReportValidation(unittest.TestCase):
         check_id='backboard.gpu.optics029_expected_byte_exact_12_scenes'
         valid={'scenes':12,'comparedScenes':12,'comparedBytes':115200000,'differentBytes':0,
                'expectedRenderer':'NGReference029(frozen028)','lightingGain':1.6,
-               'refractionGain':0.75,'darkShadowGain':1.8,'backgroundBlur':False}
+               'edgeGlowGain':0.6,'shadowGainFrom029':0.8,'refractionGain':0.75,
+               'darkShadowGain':1.44,'darkRimGain':1.8,'backgroundBlur':False}
         invalid=[{},[],None]
         for change in ({'scenes':11},{'comparedScenes':11},{'comparedBytes':0},{'differentBytes':1},
                        {'differentBytes':False},{'comparedBytes':True},
                        {'expectedRenderer':'NGBaseline025'},{'lightingGain':1.0},
-                       {'refractionGain':1.0},{'darkShadowGain':1.0},{'backgroundBlur':True}):
+                       {'edgeGlowGain':1.0},{'shadowGainFrom029':1.0},
+                       {'refractionGain':1.0},{'darkShadowGain':1.8},{'darkRimGain':1.0},{'backgroundBlur':True}):
             invalid.append(dict(valid,**change))
         for evidence in invalid:
             with self.subTest(evidence=evidence):
