@@ -45,9 +45,9 @@ class ReportValidation(unittest.TestCase):
                 name='dock.'+cls+'.theseusClear.'+suffix
                 self.assertIn('missing required assertion: '+name,result['errors'])
 
-    def test_light60_required_ids_replace_unadjusted_025_parity(self):
-        expected_id='backboard.gpu.light60_expected_byte_exact_12_scenes'
-        health_id='backboard.gpu.light60_face_alpha_rim_health'
+    def test_optics029_required_ids_replace_unadjusted_025_parity(self):
+        expected_id='backboard.gpu.optics029_expected_byte_exact_12_scenes'
+        health_id='backboard.gpu.optics029_face_alpha_rim_health'
         self.assertIn(expected_id,validator.BACKBOARD)
         self.assertIn(health_id,validator.BACKBOARD)
         self.assertNotIn('backboard.gpu.parity_with_original_theseus_clear',validator.BACKBOARD)
@@ -58,22 +58,24 @@ class ReportValidation(unittest.TestCase):
         for name in (expected_id,health_id):
             self.assertIn('missing required assertion: '+name,result['errors'])
 
-    def test_light60_exact_evidence_cannot_hide_missing_scenes_or_changed_bytes(self):
-        check_id='backboard.gpu.light60_expected_byte_exact_12_scenes'
+    def test_optics029_exact_evidence_cannot_hide_missing_scenes_or_changed_bytes(self):
+        check_id='backboard.gpu.optics029_expected_byte_exact_12_scenes'
         valid={'scenes':12,'comparedScenes':12,'comparedBytes':115200000,'differentBytes':0,
-               'expectedRenderer':'NGBaseline027Expected','lightingGain':1.6}
+               'expectedRenderer':'NGReference029(frozen028)','lightingGain':1.6,
+               'refractionGain':0.75,'darkShadowGain':1.8,'backgroundBlur':False}
         invalid=[{},[],None]
         for change in ({'scenes':11},{'comparedScenes':11},{'comparedBytes':0},{'differentBytes':1},
                        {'differentBytes':False},{'comparedBytes':True},
-                       {'expectedRenderer':'NGBaseline025'},{'lightingGain':1.0}):
+                       {'expectedRenderer':'NGBaseline025'},{'lightingGain':1.0},
+                       {'refractionGain':1.0},{'darkShadowGain':1.0},{'backgroundBlur':True}):
             invalid.append(dict(valid,**change))
         for evidence in invalid:
             with self.subTest(evidence=evidence):
                 result=self.verify({'schema':1,'status':'passed','failures':0,
                                     'checks':[{'id':check_id,'passed':True,'evidence':evidence}]})
-                self.assertIn('invalid +60% GPU byte-exact evidence: '+check_id,result['errors'])
+                self.assertIn('invalid 029 independent GPU evidence: '+check_id,result['errors'])
         result=self.verify({'schema':1,'status':'passed','failures':0,
                             'checks':[{'id':check_id,'passed':True,'evidence':valid}]})
-        self.assertNotIn('invalid +60% GPU byte-exact evidence: '+check_id,result['errors'])
+        self.assertNotIn('invalid 029 independent GPU evidence: '+check_id,result['errors'])
 
 if __name__=='__main__': unittest.main()

@@ -6,9 +6,8 @@
 #include <stdint.h>
 #include <vector>
 
-extern "C" BOOL NGBaseline027ExpectedRenderToDestination(id<MTLDevice>, id<MTLLibrary>, id<MTLCommandBuffer>,
-                                                         id<MTLTexture>, id<MTLTexture>, const NGDockGeometryState *, bool);
-extern "C" void NGBaseline027ExpectedRendererShutdown(void);
+extern "C" BOOL NGReference029RenderToDestination(id<MTLDevice>, id<MTLLibrary>, id<MTLCommandBuffer>,
+                                                   id<MTLTexture>, id<MTLTexture>, const NGDockGeometryState *, bool);
 
 static uint64_t NGHashBytes(const uint8_t *bytes, size_t count) {
     uint64_t h = 14695981039346656037ULL;
@@ -66,6 +65,20 @@ static id<MTLTexture> NGMakeBackdropTexture(id<MTLDevice> device, NSUInteger wid
            mipmapLevel:0
              withBytes:pixels.data()
            bytesPerRow:width * 4];
+    return tex;
+}
+
+static id<MTLTexture> NGMakeSharpBackdropTexture(id<MTLDevice> device, NSUInteger width, NSUInteger height) {
+    id<MTLTexture> tex = NGMakeBackdropTexture(device, width, height, NO);
+    if (!tex) return nil;
+    std::vector<uint8_t> pixels(width * height * 4, 255);
+    for (NSUInteger y = 0; y < height; ++y) for (NSUInteger x = 0; x < width; ++x) {
+        const uint8_t v = ((x / 2 + y / 2) & 1) ? 192 : 40;
+        const size_t k = (y * width + x) * 4;
+        pixels[k] = pixels[k + 1] = pixels[k + 2] = v;
+    }
+    [tex replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0
+             withBytes:pixels.data() bytesPerRow:width * 4];
     return tex;
 }
 
@@ -368,11 +381,17 @@ static void NGWaitForOrigSnapshot(UIView *origGlass, NSString *pngPath, CFTimeIn
 static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block_t completion) {
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    NSURL *libURL = [NGBundleResources() URLForResource:@"default" withExtension:@"metallib"];
+    NSURL *libURL = [NGBundleResources() URLForResource:@"no-blur" withExtension:@"metallib"];
+    NSURL *referenceURL = [NGBundleResources() URLForResource:@"reference029" withExtension:@"metallib"];
+    NSURL *undimmedURL = [NGBundleResources() URLForResource:@"reference029-undimmed" withExtension:@"metallib"];
     NSError *err = nil;
     id<MTLLibrary> library = libURL ? [device newLibraryWithURL:libURL error:&err] : nil;
-    if (!device || !queue || !library) {
-        [r check:NO name:@"backboard.gpu.library_ready" evidence:@{@"error": err.description ?: @"missing device/library"}];
+    id<MTLLibrary> referenceLibrary = referenceURL ? [device newLibraryWithURL:referenceURL error:&err] : nil;
+    id<MTLLibrary> undimmedLibrary = undimmedURL ? [device newLibraryWithURL:undimmedURL error:&err] : nil;
+    [r check:device && queue && library && referenceLibrary && undimmedLibrary name:@"backboard.gpu.library_ready"
+        evidence:@{@"production": @"no-blur.metallib", @"oracle": @"reference029.metallib",
+                   @"negative": @"reference029-undimmed.metallib", @"error": err.description ?: @"none"}];
+    if (!device || !queue || !library || !referenceLibrary || !undimmedLibrary) {
         completion();
         return;
     }
@@ -487,43 +506,72 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     }
     [r check:stressOK name:@"backboard.gpu.pool_stress_12_frames" evidence:@{@"frames": @12, @"multiSize": @YES, @"passed": @(stressOK)}];
 
-    // Independent frozen-025 renderer with only the authorized 11 scalar gains;
-    // non-flat inputs, both themes/shapes, scale/size, padding and cache paths.
-    // Unadjusted 025 whole-image parity is intentionally not asserted for 027.
-    BOOL exactLight60 = YES;
+    // Independent fixed-028 uniforms + handwritten 029 specification and a
+    // separately generated one-tap shader (never production-derived params).
+    // Both themes/shapes, scales, odd/padded sizes and high-frequency input.
+    BOOL exact029 = YES;
     unsigned comparedScenes = 0;
-    uint64_t comparedBytes = 0, differentBytes = 0;
+    uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0;
+    unsigned sharpScenes = 0;
+    double minSharpContrast = 255.0;
     for (unsigned i = 0; i < 12; ++i) {
         NSUInteger ew = (i % 3 == 0) ? 760 : 1074;
         NSUInteger eh = (i % 3 == 0) ? 184 : 264;
         if (i == 8) { ew = 761; eh = 185; }
         NSUInteger pad = (i % 4 == 0) ? 32 : 0;
-        id<MTLTexture> input = NGMakeBackdropTexture(device, ew, eh, (i % 2) == 0);
+        id<MTLTexture> input = (i == 8 || i == 9)
+            ? NGMakeSharpBackdropTexture(device, ew, eh)
+            : NGMakeBackdropTexture(device, ew, eh, (i % 2) == 0);
         id<MTLTexture> current = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         id<MTLTexture> expectedOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
+        id<MTLTexture> undimmedOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         float scaleNow = (i % 3 == 0) ? 2.0f : 3.0f;
         BOOL capsule = (i % 3 == 1);
         NGDockGeometryState stateNow = {ew / scaleNow, eh / scaleNow,
             capsule ? eh / scaleNow * 0.5f : 30.0f, scaleNow, bool(i & 1), bool(capsule), true};
         id<MTLCommandBuffer> comparison = [queue commandBuffer];
-        BOOL expectedOK = NGBaseline027ExpectedRenderToDestination(device, library, comparison, input, expectedOutput, &stateNow, (i & 1));
+        BOOL expectedOK = NGReference029RenderToDestination(device, referenceLibrary, comparison, input, expectedOutput, &stateNow, (i & 1));
         BOOL currentOK = NGTheseusRenderToDestination(device, library, comparison, input, current, &stateNow, (i & 1));
+        BOOL undimmedOK = NGReference029RenderToDestination(device, undimmedLibrary, comparison, input, undimmedOutput, &stateNow, (i & 1));
         [comparison commit];
         [comparison waitUntilCompleted];
-        if (!expectedOK || !currentOK || comparison.status != MTLCommandBufferStatusCompleted) { exactLight60 = NO; continue; }
+        if (!expectedOK || !currentOK || !undimmedOK || comparison.status != MTLCommandBufferStatusCompleted) { exact029 = NO; continue; }
         auto expectedPixels = NGReadTextureBGRA(expectedOutput);
         auto actualPixels = NGReadTextureBGRA(current);
-        if (expectedPixels.empty() || expectedPixels.size() != actualPixels.size()) { exactLight60 = NO; continue; }
+        auto undimmedPixels = NGReadTextureBGRA(undimmedOutput);
+        if (expectedPixels.empty() || expectedPixels.size() != actualPixels.size() || undimmedPixels.size() != actualPixels.size()) { exact029 = NO; continue; }
         ++comparedScenes;
         comparedBytes += expectedPixels.size();
-        for (size_t j = 0; j < expectedPixels.size(); ++j) if (expectedPixels[j] != actualPixels[j]) ++differentBytes;
+        for (size_t j = 0; j < expectedPixels.size(); ++j) {
+            if (expectedPixels[j] != actualPixels[j]) ++differentBytes;
+            if (undimmedPixels[j] != actualPixels[j]) ++darkDeltaBytes;
+        }
+        if (i >= 10) {
+            double contrast = 0;
+            unsigned y = eh / 2;
+            for (unsigned x = ew / 3; x < ew * 2 / 3; ++x) {
+                size_t a = (size_t(y) * current.width + x) * 4;
+                size_t b = a + 4;
+                contrast = MAX(contrast, fabs(double(actualPixels[a]) - double(actualPixels[b])));
+            }
+            minSharpContrast = MIN(minSharpContrast, contrast);
+            ++sharpScenes;
+        }
     }
-    NGBaseline027ExpectedRendererShutdown();
-    [r check:exactLight60 && comparedScenes == 12 && comparedBytes > 0 && differentBytes == 0
-        name:@"backboard.gpu.light60_expected_byte_exact_12_scenes"
+    [r check:exact029 && comparedScenes == 12 && comparedBytes > 0 && differentBytes == 0
+        name:@"backboard.gpu.optics029_expected_byte_exact_12_scenes"
         evidence:@{@"scenes": @12, @"comparedScenes": @(comparedScenes),
-                   @"expectedRenderer": @"NGBaseline027Expected", @"lightingGain": @1.6,
-                   @"comparedBytes": @(comparedBytes), @"differentBytes": @(differentBytes)}];
+                   @"expectedRenderer": @"NGReference029(frozen028)", @"lightingGain": @1.6,
+                   @"refractionGain": @0.75, @"darkShadowGain": @1.8,
+                   @"backgroundBlur": @NO, @"comparedBytes": @(comparedBytes),
+                   @"differentBytes": @(differentBytes)}];
+    [r check:sharpScenes == 2 && minSharpContrast >= 80.0
+        name:@"backboard.gpu.optics029_high_frequency_no_blur"
+        evidence:@{@"cases": @(sharpScenes), @"minimumAdjacentContrast255": @(minSharpContrast), @"minimumRequired255": @80}];
+    [r check:comparedScenes == 12 && darkDeltaBytes > 0
+        name:@"backboard.gpu.dark80_native_contribution_verified"
+        evidence:@{@"cases": @(comparedScenes), @"differentBytesFromUndimmed": @(darkDeltaBytes),
+                   @"darkContributionMultiplier": @1.8, @"nativeNegative": @"reference029-undimmed.metallib"}];
 
     // Flat center/alpha/bright-rim health with an original NGClearDockView snapshot
     // for metadata/readiness only; this is NOT whole-image parity with unadjusted 025.
@@ -611,7 +659,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                 }
             }
             [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
-                name:@"backboard.gpu.light60_face_alpha_rim_health"
+                name:@"backboard.gpu.optics029_face_alpha_rim_health"
             evidence:@{@"maxFaceErr255": @(maxFaceErr255), @"centerLuma": @(centerLuma), @"rimLuma": @(rimLuma),
                        @"origMeta": origMeta ?: @{}, @"origSnap": origSnap ?: @{}}];
             NGTheseusRendererShutdown();
@@ -620,7 +668,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         return;
     }
     [parityBox removeFromSuperview];
-    [r check:NO name:@"backboard.gpu.light60_face_alpha_rim_health" evidence:@{@"error": @"NGClearDockView missing"}];
+    [r check:NO name:@"backboard.gpu.optics029_face_alpha_rim_health" evidence:@{@"error": @"NGClearDockView missing"}];
     NGTheseusRendererShutdown();
     completion();
 }

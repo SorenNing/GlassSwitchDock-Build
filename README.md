@@ -4,6 +4,12 @@ Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdoc
 
 Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested 0.1.27 lighting adjustment below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
 
+## 0.1.29 — sharp background, reduced refraction and stronger dark edges
+
+The user authorizes these changes relative to released 0.1.28: remove all background Gaussian passes and the 25-tap rim-backdrop average; render directly from the full-resolution sharp source with one composite pass and no blur scratch textures. Refraction displacement (`mergeParams.w`, `chainInner.x`, `glassOuter.x`) is multiplied by **0.75**. Current dark-edge/shadow contributions (`lensContour`, `lensFall.z`, the native negative colour delta, ring/drop-shadow amplitude) are multiplied by **1.8**; existing zero shadow amplitudes remain zero. Bright-edge and highlight parameters retain the existing 1.6 lighting gain, and Vendor files remain byte-for-byte unchanged. Uniform-cache identity/layout and the public parameter ABI are retained, but obsolete Gaussian pipeline/scratch allocation work is removed.
+
+No frontend, Dock lifecycle/theme handoff, IPC, icons, gestures, preferences or geometry changes are authorized. CI must compare 12 actual-GPU scenes against a separate fixed-028 full-resolution oracle, preserve high-frequency background contrast, detect a real native dark-edge difference against an undimmed shader, and retain all 0.1.28 theme-handoff assertions. Portable checks are not device-performance or SpringBoard visual proof.
+
 ## 0.1.28 — appearance-transition handoff
 
 Keep the live glass view and installed filter while the native Dock material is replaced. Dark/light rendering now reads the appearance bit already published with geometry, rather than replacing the filter route. A bounded one-second guard ignores only the outgoing native background crossfade during an actual appearance event; Dock/ancestor hiding still applies, and a weak, generation-checked one-shot completion applies the latest requested background alpha. No display-link, periodic polling or frame snapshot is added. The 0.1.27 optical renderer, shader, +60% fields, sampling and GPU passes are byte-for-byte unchanged. UIKit fixture regressions cover continuous alpha/layer identity and legitimate hiding, not a recording of a real SpringBoard transition; device verification remains necessary.

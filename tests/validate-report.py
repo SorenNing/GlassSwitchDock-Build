@@ -28,8 +28,10 @@ BACKBOARD = (
     'backboard.gpu.dark_mode_renders',
     'backboard.gpu.padded_destination_centered_viewport',
     'backboard.gpu.pool_stress_12_frames',
-    'backboard.gpu.light60_expected_byte_exact_12_scenes',
-    'backboard.gpu.light60_face_alpha_rim_health',
+    'backboard.gpu.optics029_expected_byte_exact_12_scenes',
+    'backboard.gpu.optics029_face_alpha_rim_health',
+    'backboard.gpu.optics029_high_frequency_no_blur',
+    'backboard.gpu.dark80_native_contribution_verified',
 )
 
 
@@ -80,16 +82,27 @@ def validate(path):
     for check in checks:
         evidence = check.get('evidence', {})
         if not isinstance(evidence, dict):
-            if check.get('id') == 'backboard.gpu.light60_expected_byte_exact_12_scenes':
-                errors.append('invalid +60% GPU byte-exact evidence: ' + check['id'])
+            if check.get('id') == 'backboard.gpu.optics029_expected_byte_exact_12_scenes':
+                errors.append('invalid 029 independent GPU evidence: ' + check['id'])
             continue
-        if check.get('id') == 'backboard.gpu.light60_expected_byte_exact_12_scenes':
+        if check.get('id') == 'backboard.gpu.optics029_expected_byte_exact_12_scenes':
             if not (evidence.get('scenes') == 12 and evidence.get('comparedScenes') == 12 and
                     type(evidence.get('comparedBytes')) is int and evidence['comparedBytes'] > 0 and
                     type(evidence.get('differentBytes')) is int and evidence['differentBytes'] == 0 and
-                    evidence.get('expectedRenderer') == 'NGBaseline027Expected' and
-                    evidence.get('lightingGain') == 1.6):
-                errors.append('invalid +60% GPU byte-exact evidence: ' + check['id'])
+                    evidence.get('expectedRenderer') == 'NGReference029(frozen028)' and
+                    evidence.get('lightingGain') == 1.6 and evidence.get('refractionGain') == 0.75 and
+                    evidence.get('darkShadowGain') == 1.8 and evidence.get('backgroundBlur') is False):
+                errors.append('invalid 029 independent GPU evidence: ' + check['id'])
+        if check.get('id') == 'backboard.gpu.optics029_high_frequency_no_blur':
+            if not (evidence.get('cases') == 2 and evidence.get('minimumRequired255') == 80 and
+                    isinstance(evidence.get('minimumAdjacentContrast255'), (int, float)) and
+                    evidence['minimumAdjacentContrast255'] >= 80):
+                errors.append('invalid sharp high-frequency evidence')
+        if check.get('id') == 'backboard.gpu.dark80_native_contribution_verified':
+            if not (evidence.get('cases') == 12 and evidence.get('darkContributionMultiplier') == 1.8 and
+                    type(evidence.get('differentBytesFromUndimmed')) is int and evidence['differentBytesFromUndimmed'] > 0 and
+                    evidence.get('nativeNegative') == 'reference029-undimmed.metallib'):
+                errors.append('invalid dark-edge negative-control evidence')
         if check.get('id', '').startswith('screenshot.'):
             png(evidence.get('file', ''))
         if check.get('id', '').endswith('backdrop_change_changes_real_gpu_pixels'):

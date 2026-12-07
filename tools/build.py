@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 from project import ROOT, CONFIG, check, discover, icon_source, rel, sha256, vendor_manifest
+from no_blur_shader import without_background_blur
 import mkdeb
 import verify
 
@@ -191,7 +192,27 @@ class Build:
             air.append(output)
         metallib = destination / 'default.metallib'
         self.run(self.tool('metallib') + [*air, '-o', metallib])
-        write_metallib_header(metallib, self.obj / 'NGTheseusMetallib.inc')
+        # Keep default.metallib original for the vendor view/legacy baseline.
+        # Only the backboard renderer embeds the narrowly derived 029 library.
+        original = self.src['theseus_metal'][0].read_text()
+        variants = [('no-blur', without_background_blur(original))]
+        if self.harness:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('reference029', ROOT / 'tests/reference029.py')
+            reference = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(reference)
+            variants.append(('reference029', reference.reference_shader(original)))
+            variants.append(('reference029-undimmed', reference.reference_shader(original, dark80=False)))
+        for name, text in variants:
+            shader = self.obj / (name + '.metal')
+            shader.write_text(text)
+            output = self.obj / (name + '.air')
+            self.run(self.tool('metal') + ['-target', metal_target, '-isysroot', self.sdk, '-std=ios-metal2.4',
+                     '-O2', '-c', shader, '-o', output])
+            target_lib = (destination if self.harness else self.obj) / (name + '.metallib')
+            self.run(self.tool('metallib') + [output, '-o', target_lib])
+            if name == 'no-blur':
+                write_metallib_header(target_lib, self.obj / 'NGTheseusMetallib.inc')
         (destination / 'Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': ident,
             'CFBundleName': destination.stem,

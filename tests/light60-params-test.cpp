@@ -1,5 +1,5 @@
 // Portable real-C++ driver. test_performance_exact.py prepends the production
-// layout and separately extracted frozen025/production027/gpuExpected027 builders.
+// layout and separately extracted frozen025/frozen028/production029/reference029 builders.
 #include <cstdlib>
 #include <limits>
 
@@ -120,6 +120,51 @@ static Geometry SampleGeometry(unsigned i) {
             float(Random32()%80001)/100.f - 20.f, float(Random32()%551)/100.f - 0.5f};
 }
 
+static void ApplyIndependent029Expectation(NGTheseusGlassParams &expected) {
+    expected.glassBlur.w = 0.f;
+    expected.mergeParams.w *= 0.75f;
+    expected.chainInner.x *= 0.75f;
+    expected.glassOuter.x *= 0.75f;
+    expected.lensContour *= 1.8f;
+    expected.lensFall.z *= 1.8f;
+}
+
+static constexpr size_t k029Offsets[] = {
+    offsetof(NGTheseusGlassParams, mergeParams) + 3*sizeof(float),
+    offsetof(NGTheseusGlassParams, chainInner),
+    offsetof(NGTheseusGlassParams, glassOuter),
+    offsetof(NGTheseusGlassParams, glassBlur) + 3*sizeof(float),
+    offsetof(NGTheseusGlassParams, lensContour),
+    offsetof(NGTheseusGlassParams, lensFall) + 2*sizeof(float)
+};
+
+static void RequireNonRefractionBytes028(const NGTheseusGlassParams &actual,
+                                         const NGTheseusGlassParams &frozen, unsigned sample, unsigned flags) {
+    NGTheseusGlassParams restored = actual;
+    for (size_t offset : k029Offsets) {
+        std::memcpy(reinterpret_cast<uint8_t *>(&restored)+offset,
+                    reinterpret_cast<const uint8_t *>(&frozen)+offset, sizeof(float));
+    }
+    RequireBytes(restored, frozen, sample, flags, "029 non-refraction/lighting/padding bytes changed vs 028");
+    for (size_t offset : kLightOffsets) {
+        const bool darkLane = offset == offsetof(NGTheseusGlassParams,lensContour) ||
+                              offset == offsetof(NGTheseusGlassParams,lensFall)+2*sizeof(float);
+        if (!darkLane) assert(BitsAt(actual,offset) == BitsAt(frozen,offset));
+    }
+    assert(actual.chainInner.y == frozen.chainInner.y && actual.glassOuter.y == frozen.glassOuter.y);
+    assert(actual.edgeWidth == frozen.edgeWidth && actual.iorFactor == frozen.iorFactor);
+    assert(actual.chromaticSpread == frozen.chromaticSpread && actual.shapeEdge.z == frozen.shapeEdge.z);
+    // Execute the actual native-glass displacement equation from the pinned shader
+    // over depth/normal samples; height and spatial support MUST NOT be scaled.
+    for (unsigned depth = 0; depth <= 8; ++depth) {
+        float t = float(depth)/8.f;
+        float falloff = (t < 1.f) ? 1.f - sqrtf(fmaxf(t * (2.f-t), 0.f)) : 0.f;
+        float oldOff = frozen.chainInner.x * falloff;
+        float newOff = actual.chainInner.x * falloff;
+        assert(fabsf(newOff - oldOff*0.75f) <= fmaxf(1e-5f, fabsf(oldOff)*2e-7f));
+    }
+}
+
 int main() {
     static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "IEEE float32 required");
     static_assert(sizeof(NGTheseusGlassParams) == 1152, "production layout");
@@ -129,8 +174,9 @@ int main() {
         for (size_t j = 0; j < i; ++j) assert(kLightOffsets[i] != kLightOffsets[j]);
     }
     frozen025::NGTheseusBuildClearParams(1,1,1,1,false,false,false,nullptr);
-    production027::NGTheseusBuildClearParams(1,1,1,1,false,false,false,nullptr);
-    gpuExpected027::NGTheseusBuildClearParams(1,1,1,1,false,false,false,nullptr);
+    frozen028::NGTheseusBuildClearParams(1,1,1,1,false,false,false,nullptr);
+    production029::NGTheseusBuildClearParams(1,1,1,1,false,false,false,nullptr);
+    reference029::NGReference029BuildClearParams(1,1,1,1,false,false,false,nullptr);
     unsigned cases = 0;
     for (unsigned i = 0; i < 12500; ++i) {
         const Geometry g = SampleGeometry(i);
@@ -143,21 +189,35 @@ int main() {
             frozen025::NGTheseusBuildClearParams(g.width,g.height,g.radius,g.scale,dark,capsule,coarse,&frozen);
             std::memcpy(&expected, &frozen, sizeof(expected));
             ApplyIndependentLight60Expectation(expected);
-            production027::NGTheseusBuildClearParams(g.width,g.height,g.radius,g.scale,dark,capsule,coarse,&actual);
-            gpuExpected027::NGTheseusBuildClearParams(g.width,g.height,g.radius,g.scale,dark,capsule,coarse,&gpuExpected);
-            RequireBytes(actual, expected, i, flags, "production vs independent frozen025+60%");
-            RequireBytes(gpuExpected, expected, i, flags, "GPU reference vs independent frozen025+60%");
-            RequireOtherBytesUnchanged(actual, frozen, i, flags);
+            NGTheseusGlassParams frozen28;
+            frozen028::NGTheseusBuildClearParams(g.width,g.height,g.radius,g.scale,dark,capsule,coarse,&frozen28);
+            RequireBytes(frozen28, expected, i, flags, "frozen028 vs independent frozen025+60%");
+            RequireOtherBytesUnchanged(frozen28, frozen, i, flags);
+            if (i == 0) Require88pt3x(frozen28, dark, capsule, coarse);
+            ApplyIndependent029Expectation(expected);
+            production029::NGTheseusBuildClearParams(g.width,g.height,g.radius,g.scale,dark,capsule,coarse,&actual);
+            reference029::NGReference029BuildClearParams(g.width,g.height,g.radius,g.scale,dark,capsule,coarse,&gpuExpected);
+            RequireBytes(actual, expected, i, flags, "production029 vs independent frozen028 specification");
+            RequireBytes(gpuExpected, expected, i, flags, "reference029 vs independent frozen028 specification");
+            RequireNonRefractionBytes028(actual, frozen28, i, flags);
+            RequireNonRefractionBytes028(gpuExpected, frozen28, i, flags);
             if (i == 0) {
-                Require88pt3x(actual, dark, capsule, coarse);
-                Require88pt3x(gpuExpected, dark, capsule, coarse);
+                NGTheseusGlassParams brightnessCheck = actual;
+                brightnessCheck.lensContour = frozen28.lensContour;
+                brightnessCheck.lensFall.z = frozen28.lensFall.z;
+                Require88pt3x(brightnessCheck, dark, capsule, false);
+                assert(actual.lensContour == frozen28.lensContour*1.8f);
+                assert(actual.lensFall.z == frozen28.lensFall.z*1.8f);
+                assert(actual.chainInner.x == (0.65f * 88.f) * 3.f * 0.75f);
+                assert(actual.chainInner.y == 20.f * 3.f);
+                assert(actual.mergeParams.w == 45.f * 3.f * 0.75f);
             }
             ++cases;
         }
     }
     assert(cases == 100000);
-    std::printf("LIGHT60_FROZEN025_BYTES_EXACT_OK cases=%u bytes=%zu expected_renderer_bytes=%zu "
-                "changed_scalars=11 preserved_bytes_per_case=1108 "
+    std::printf("OPTICS029_FROZEN028_BYTES_EXACT_OK cases=%u bytes=%zu expected_renderer_bytes=%zu "
+                "authorized_scalars=6 preserved_bytes_per_case=1128 bright_scalars_unchanged=9 dark_gain=1.8 "
                 "dual_theme/dual_shape/coarse/scale/boundaries/88pt3x/zero_ring_shadow=PASS\n",
                 cases, size_t(cases)*sizeof(NGTheseusGlassParams), size_t(cases)*sizeof(NGTheseusGlassParams));
 }

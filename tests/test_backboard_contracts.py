@@ -11,9 +11,9 @@ class BackboardContracts(unittest.TestCase):
         src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
         hdr = (ROOT / 'backboard/NGTheseusClearRenderer.h').read_text()
         self.assertIn('NGTheseusMetallib.inc', src)
-        self.assertIn('gaussianBlurHorizontal', src)
-        self.assertIn('gaussianBlurVertical', src)
         self.assertIn('glassRenderFragment', src)
+        self.assertNotIn('newFunctionWithName:@"gaussianBlurHorizontal"', src)
+        self.assertNotIn('newFunctionWithName:@"gaussianBlurVertical"', src)
         self.assertIn('static_assert(sizeof(NGTheseusGlassParams) == 1152', hdr)
         self.assertIn('static_assert(offsetof(NGTheseusGlassParams, tint) == 96', hdr)
 
@@ -37,14 +37,17 @@ class BackboardContracts(unittest.TestCase):
         self.assertIn('NGTheseusRenderToDestination', rnd)
         self.assertIn('MTLTextureUsageRenderTarget', rnd)
 
-    def test_backboard_renderer_uses_half_res_blur_and_lru_pool(self):
+    def test_029_backboard_renderer_has_one_full_res_pass_no_scratch(self):
         src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
-        self.assertIn('blurW', src)
-        self.assertIn('blurH', src)
-        self.assertIn('blurPixelsPerPoint', src)
-        self.assertIn('lastUsedFrame', src)
-        self.assertIn('CheckinScratchTriple', src)
-        self.assertIn('dstTex.width', src)
+        for obsolete in ('blurW', 'blurH', 'blurPixelsPerPoint', 'lastUsedFrame',
+                         'CheckinScratchTriple', 'CheckoutScratchLocked', 'EncodeBlurPass'):
+            self.assertNotIn(obsolete, src)
+        self.assertEqual(src.count('renderCommandEncoderWithDescriptor:'), 1)
+        self.assertEqual(src.count('drawPrimitives:'), 1)
+        self.assertIn('setFragmentTexture:sourceTexture atIndex:0', src)
+        self.assertIn('setFragmentTexture:sourceTexture atIndex:1', src)
+        self.assertIn('setFragmentTexture:sourceTexture atIndex:3', src)
+        self.assertIn('dstW = destinationTexture.width', src)
 
     def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):
         res = (ROOT / 'backboard/NGBackboardResolver.mm').read_text()

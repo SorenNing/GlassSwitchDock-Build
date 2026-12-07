@@ -31,6 +31,29 @@ LIGHT60_BLOCK = '''    // 0.1.27: user-requested +60% to the previously listed l
     outParams->glassShadow.w *= 1.6f;
 '''
 BUILDER_TAIL = '    outParams->lens26Items = simd_make_float4(11.2f * scale, 0.0f, 0.0f, 0.0f);\n'
+OPTICS029_BLOCK = """    // 0.1.29: scale displacement amplitudes, NOT falloff heights, edge width,
+    // IOR or chromaticSpread (also used by highlight tint/split in the vendor shader).
+    outParams->mergeParams.w *= 0.75f;
+    outParams->chainInner.x *= 0.75f;
+    outParams->glassOuter.x *= 0.75f;
+    // 029追加授权: traditional contour/shade amplitudes only; bright lanes unchanged.
+    // The active native-glass dark band/shadow gains live in the derived shader.
+    outParams->lensContour *= 1.8f;
+    outParams->lensFall.z *= 1.8f;
+"""
+COMPAT029 = '    // Kept for ABI compatibility; 029 never enables background Gaussian sampling.\n    (void)hasCoarseBlur;\n'
+
+
+def strip_authorized_029(builder):
+    if builder.count(OPTICS029_BLOCK) != 1 or not builder.endswith(OPTICS029_BLOCK + '}'):
+        raise AssertionError('expected sole 029 amplitude block at builder tail')
+    if builder.count(COMPAT029) != 1:
+        raise AssertionError('missing exact no-blur compatibility hunk')
+    old = 'outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, 0.0f);'
+    if builder.count(old) != 1:
+        raise AssertionError('029 must disable Gaussian sampling unconditionally')
+    return builder.replace(OPTICS029_BLOCK, '', 1).replace(COMPAT029, '', 1).replace(
+        old, old.replace(', 0.0f);', ', hasCoarseBlur ? 1.0f : 0.0f);'), 1)
 
 
 def strip_authorized_light60(builder):
@@ -90,23 +113,41 @@ def compile_run(code):
         return result.stdout
 
 class ExactPerformance(unittest.TestCase):
-    def test_frozen_025_optical_equations_and_gpu_commands(self):
+    def test_frozen_025_and_028_optics_preserved_except_exact_029_hunks(self):
         baseline = json.loads((ROOT / 'tests/baseline-025-optics.json').read_text())
+        b028 = json.loads((ROOT / 'tests/baseline-028-to-029-optics.json').read_text())
         source = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        frozen28 = (ROOT / 'tests/Harness/NGBaseline027ExpectedRenderer.mm').read_text()
+        restored28 = strip_authorized_029(function(source, 'NGTheseusBuildClearParams'))
+        self.assertEqual(digest(restored28), b028['builder028_sha256'])
+        self.assertEqual(restored28, function(frozen28, 'NGTheseusBuildClearParams'))
         for name, expected in baseline['functions'].items():
-            actual = function(source, name)
+            actual = function(frozen28 if name == 'EncodeBlurPass' else source, name)
             if name == 'NGTheseusBuildClearParams':
-                self.assertEqual(source.count(LIGHT60_BLOCK), 1)
-                actual = strip_authorized_light60(actual)
+                actual = strip_authorized_light60(strip_authorized_029(actual))
             self.assertEqual(digest(actual), expected, name)
-        self.assertEqual(digest(gpu_commands(source)), baseline['gpu_commands'])
-        for path, expected in baseline['unchanged_files'].items():
+        # Old GPU baseline stays pinned and executable, but it is not 029's oracle.
+        normalized28 = frozen28.replace('NGBaseline027ExpectedRendererShutdown', 'NGTheseusRendererShutdown')
+        self.assertEqual(digest(gpu_commands(normalized28)), baseline['gpu_commands'])
+        for path, expected in {**baseline['unchanged_files'], **b028['unchanged_files']}.items():
             self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), expected, path)
         start = source.index('    float pixelsPerPoint = 3.0f;')
-        end = source.index('\n\n', source.index('    float blurPixelsPerPoint =', start))
-        self.assertEqual(digest(source[start:end]), baseline['geometry_and_resolution'])
+        end = source.index('\n    // One full-resolution composite.', start)
+        self.assertEqual(digest(source[start:end]), b028['geometry028_sha256'])
         self.assertNotIn('sleep', source)
         self.assertNotIn('waitUntilCompleted', source)
+
+    def test_029_strip_rejects_missing_duplicate_moved_or_altered_hunks(self):
+        source = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        builder = function(source, 'NGTheseusBuildClearParams')
+        invalid = [builder.replace(OPTICS029_BLOCK, ''), builder.replace(OPTICS029_BLOCK, OPTICS029_BLOCK*2),
+                   builder.replace('chainInner.x *= 0.75f', 'chainInner.y *= 0.75f'),
+                   builder.replace('glassOuter.x *= 0.75f', 'glassOuter.x *= 0.8f'),
+                   builder.replace(COMPAT029, ''), builder.replace(OPTICS029_BLOCK, OPTICS029_BLOCK+'    outParams->iorFactor *= 0.75f;\n')]
+        for value in invalid:
+            with self.assertRaises(AssertionError): strip_authorized_029(value)
+        unauthorized = builder.replace('outParams->opacity = 1.0f;', 'outParams->opacity = 0.5f;')
+        self.assertNotEqual(digest(strip_authorized_029(unauthorized)), digest(strip_authorized_029(builder)))
 
     def test_light60_strip_rejects_missing_duplicate_moved_or_altered_blocks(self):
         frozen = function(frozen025_source(), 'NGTheseusBuildClearParams')
@@ -132,32 +173,34 @@ class ExactPerformance(unittest.TestCase):
         actual = (ROOT / 'tests/Harness/NGBaseline027ExpectedRenderer.mm').read_text()
         self.assertEqual(actual, expected, 'GPU expectation must derive only from the frozen-025 renderer')
 
-    def test_gpu_harness_keeps_independent_light60_and_original_health_thresholds(self):
+    def test_gpu_harness_keeps_independent_029_and_original_health_thresholds(self):
         source = (ROOT / 'tests/Harness/NGDockTests.mm').read_text()
-        self.assertIn('NGBaseline027ExpectedRenderToDestination(device, library, comparison', source)
-        self.assertIn('NGBaseline027ExpectedRendererShutdown();', source)
-        self.assertIn('backboard.gpu.light60_expected_byte_exact_12_scenes', source)
+        self.assertIn('NGReference029RenderToDestination(device, referenceLibrary, comparison', source)
+        self.assertIn('backboard.gpu.optics029_expected_byte_exact_12_scenes', source)
         self.assertIn('for (unsigned i = 0; i < 12; ++i)', source)
         self.assertIn('comparedScenes == 12 && comparedBytes > 0 && differentBytes == 0', source)
-        self.assertIn('backboard.gpu.light60_face_alpha_rim_health', source)
+        self.assertIn('backboard.gpu.optics029_face_alpha_rim_health', source)
         self.assertIn('(maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma)', source)
         self.assertIn('[origMeta[@"matchesClearExceptSideBandBias"] boolValue]', source)
-        self.assertNotIn('NGBaseline025RenderToDestination', source)
-        self.assertNotIn('backboard.gpu.released025_byte_exact_12_scenes', source)
-        self.assertNotIn('backboard.gpu.parity_with_original_theseus_clear', source)
+        self.assertIn('backboard.gpu.optics029_high_frequency_no_blur', source)
+        self.assertNotIn('backboard.gpu.light60_expected_byte_exact_12_scenes', source)
 
-    def test_real_light60_params_match_independent_frozen025_bytes_100000(self):
+    def test_real_029_params_match_independent_frozen028_bytes_100000(self):
         frozen = frozen025_source()
         current = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
-        gpu_expected = (ROOT / 'tests/Harness/NGBaseline027ExpectedRenderer.mm').read_text()
+        frozen28 = (ROOT / 'tests/Harness/NGBaseline027ExpectedRenderer.mm').read_text()
+        reference = (ROOT / 'tests/Harness/NGReference029Renderer.mm').read_text()
         hdr = (ROOT / 'backboard/NGTheseusClearRenderer.h').read_text()
         structs = hdr[hdr.index('typedef struct NGTheseusBlurParams'):hdr.index('#ifdef __cplusplus\nstatic_assert')]
         builders = []
-        for namespace, source in (('frozen025', frozen), ('production027', current), ('gpuExpected027', gpu_expected)):
+        for namespace, source in (('frozen025', frozen), ('frozen028', frozen28), ('production029', current)):
             constants = '\n'.join(re.findall(r'^static constexpr float .*$', source, re.M))
             builders.append('namespace ' + namespace + ' {\n' + constants + '\n' +
                             function(source, 'NGTheseusBuildClearParams') + '\n}\n')
-        code = '''#include <cassert>
+        independent = function(reference, 'NGReference029BuildClearParams').replace(
+            'NGBaseline027ExpectedBuildClearParams(', 'frozen028::NGTheseusBuildClearParams(')
+        builders.append('namespace reference029 {\n' + independent + '\n}\n')
+        code = """#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -167,10 +210,10 @@ struct alignas(8) simd_float2 { float x, y; };
 struct alignas(16) simd_float4 { float x, y, z, w; };
 static simd_float2 simd_make_float2(float x, float y) { return {x,y}; }
 static simd_float4 simd_make_float4(float x,float y,float z,float w) { return {x,y,z,w}; }
-''' + structs + '\n' + '\n'.join(builders) + (ROOT / 'tests/light60-params-test.cpp').read_text()
+""" + structs + '\n' + '\n'.join(builders) + (ROOT / 'tests/light60-params-test.cpp').read_text()
         result = compile_run(code)
-        self.assertIn('LIGHT60_FROZEN025_BYTES_EXACT_OK cases=100000 bytes=115200000', result)
-        self.assertIn('changed_scalars=11 preserved_bytes_per_case=1108', result)
+        self.assertIn('OPTICS029_FROZEN028_BYTES_EXACT_OK cases=100000 bytes=115200000', result)
+        self.assertIn('authorized_scalars=6 preserved_bytes_per_case=1128 bright_scalars_unchanged=9 dark_gain=1.8', result)
         self.assertIn('88pt3x/zero_ring_shadow=PASS', result)
 
     def test_real_uniform_cache_matches_uncached_production_bytes(self):
@@ -208,12 +251,10 @@ int main() {
         for (unsigned repeat = 0; repeat < 4; ++repeat) {
             auto actual = cache.get(key, build);
             NGTheseusGlassParams expected;
-            NGTheseusBuildClearParams(key.width,key.height,key.radius,key.scale,key.isDark,key.continuousCapsule,true,&expected);
+            NGTheseusBuildClearParams(key.width,key.height,key.radius,key.scale,key.isDark,key.continuousCapsule,false,&expected);
             assert(!memcmp(&actual.glass,&expected,sizeof(expected)));
-            int32_t dr,cr; float ds,cs;
-            NGTheseusComputeBlurSpec(key.blurScale,&dr,&ds,&cr,&cs);
-            assert(dr==actual.detailRadius && cr==actual.coarseRadius);
-            assert(NGFloatBits(ds)==NGFloatBits(actual.detailSigma) && NGFloatBits(cs)==NGFloatBits(actual.coarseSigma));
+            static_assert(sizeof(RenderUniformSet) == sizeof(NGTheseusGlassParams), "no blur uniforms");
+            assert(actual.glass.glassBlur.w == 0.f);
             ++checks;
         }
     }

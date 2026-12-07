@@ -3,7 +3,6 @@
 #import <os/lock.h>
 #include <math.h>
 #include <string.h>
-#include <vector>
 
 #ifndef NG_TESTING
 #include "NGTheseusMetallib.inc"
@@ -18,45 +17,23 @@ struct ScopedUnfairLock {
 };
 
 struct PipelineSet {
-    id<MTLRenderPipelineState> blurH;
-    id<MTLRenderPipelineState> blurV;
     id<MTLRenderPipelineState> composite;
-};
-
-struct PooledTexture {
-    id<MTLTexture> texture;
-    NSUInteger width;
-    NSUInteger height;
-    MTLPixelFormat format;
-    bool inUse;
-    uint64_t lastUsedFrame;
-};
-
-struct CachedWeights {
-    int32_t radius;
-    float sigma;
-    id<MTLBuffer> buffer;
 };
 
 struct RenderUniformSet {
     NGTheseusGlassParams glass;
-    int32_t detailRadius, coarseRadius;
-    float detailSigma, coarseSigma;
 };
 
 static RenderUniformSet BuildRenderUniformSet(const NGRenderUniformKey &key) {
     RenderUniformSet value{};
-    NGTheseusComputeBlurSpec(key.blurScale, &value.detailRadius, &value.detailSigma,
-                            &value.coarseRadius, &value.coarseSigma);
     NGTheseusBuildClearParams(key.width, key.height, key.radius, key.scale,
-                             key.isDark, key.continuousCapsule, true, &value.glass);
+                             key.isDark, key.continuousCapsule, false, &value.glass);
     return value;
 }
 
 static NGExactCache<NGRenderUniformKey, RenderUniformSet, 4> gUniformCache;
 static PipelineSet gLastPipelines{};
 static id<MTLLibrary> gPipelineLibrary = nil;
-static MTLPixelFormat gLastScratchFormat = MTLPixelFormatInvalid;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
 
 static os_unfair_lock gRenderLock = OS_UNFAIR_LOCK_INIT;
@@ -66,16 +43,12 @@ static bool gEmbeddedAttempted = false;
 static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
 static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
-static std::vector<PooledTexture> *gTexturePool = nullptr;
-static std::vector<CachedWeights> *gWeightsCache = nullptr;
-static uint64_t gPoolFrameSeq = 0;
 
 static constexpr float kTintSpectrum = 0.5f;
 static constexpr float kBlurSoftnessPt = 0.33f;
 static constexpr float kClearFullBlurSigmaPt = 1.31f;
 static constexpr float kClearDetailShare = 0.5f;
 static constexpr float kClearCoarseShare = 1.0f;
-static constexpr size_t kMaxPooledTextures = 16;
 
 static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     if (gDevice == device) return;
@@ -88,12 +61,7 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gUniformCache.clear();
     gLastPipelines = {};
     gPipelineLibrary = nil;
-    gLastScratchFormat = gLastDestFormat = MTLPixelFormatInvalid;
-    if (!gTexturePool) gTexturePool = new std::vector<PooledTexture>();
-    gTexturePool->clear();
-    gPoolFrameSeq = 0;
-    if (!gWeightsCache) gWeightsCache = new std::vector<CachedWeights>();
-    gWeightsCache->clear();
+    gLastDestFormat = MTLPixelFormatInvalid;
 }
 
 static id<MTLLibrary> EnsureLibraryLocked(id<MTLDevice> device, id<MTLLibrary> explicitLibrary) {
@@ -148,43 +116,19 @@ static id<MTLTexture> EnsureClearTextureLocked(id<MTLDevice> device) {
 
 static bool EnsurePipelinesLocked(id<MTLDevice> device,
                                   id<MTLLibrary> library,
-                                  MTLPixelFormat scratchFormat,
                                   MTLPixelFormat destFormat,
                                   PipelineSet *outSet) {
-    if (!library || scratchFormat == MTLPixelFormatInvalid || destFormat == MTLPixelFormatInvalid) return false;
+    if (!library || destFormat == MTLPixelFormatInvalid) return false;
     if (gPipelineLibrary != library) {
         gPipelineLibrary = library;
         gPipelinesByFormat = [NSMutableDictionary dictionary];
         gLastPipelines = {};
     }
-    if (gLastPipelines.composite && gLastScratchFormat == scratchFormat && gLastDestFormat == destFormat) {
+    if (gLastPipelines.composite && gLastDestFormat == destFormat) {
         *outSet = gLastPipelines;
         return true;
     }
     if (!gPipelinesByFormat) gPipelinesByFormat = [NSMutableDictionary dictionary];
-
-    auto getBlur = [&](MTLPixelFormat fmt) -> NSArray * {
-        NSNumber *key = @((uint64_t)fmt | (1ULL << 32));
-        NSArray *cached = gPipelinesByFormat[key];
-        if (cached) return cached;
-        id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];
-        id<MTLFunction> fh = [library newFunctionWithName:@"gaussianBlurHorizontal"];
-        id<MTLFunction> fv = [library newFunctionWithName:@"gaussianBlurVertical"];
-        if (!vtx || !fh || !fv) return nil;
-        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-        d.vertexFunction = vtx;
-        d.colorAttachments[0].pixelFormat = fmt;
-        d.colorAttachments[0].blendingEnabled = NO;
-        NSError *err = nil;
-        d.fragmentFunction = fh;
-        id<MTLRenderPipelineState> ph = [device newRenderPipelineStateWithDescriptor:d error:&err];
-        d.fragmentFunction = fv;
-        id<MTLRenderPipelineState> pv = ph ? [device newRenderPipelineStateWithDescriptor:d error:&err] : nil;
-        if (!ph || !pv) return nil;
-        NSArray *pair = @[ph, pv];
-        gPipelinesByFormat[key] = pair;
-        return pair;
-    };
 
     auto getComposite = [&](MTLPixelFormat fmt) -> id<MTLRenderPipelineState> {
         NSNumber *key = @((uint64_t)fmt | (2ULL << 32));
@@ -212,111 +156,12 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         return ps;
     };
 
-    NSArray *blurPair = getBlur(scratchFormat);
     id<MTLRenderPipelineState> comp = getComposite(destFormat);
-    if (blurPair.count != 2 || !comp) return false;
-    outSet->blurH = blurPair[0];
-    outSet->blurV = blurPair[1];
+    if (!comp) return false;
     outSet->composite = comp;
     gLastPipelines = *outSet;
-    gLastScratchFormat = scratchFormat;
     gLastDestFormat = destFormat;
     return true;
-}
-
-static id<MTLBuffer> WeightsBufferLocked(id<MTLDevice> device, int32_t radius, float sigma) {
-    if (!gWeightsCache) gWeightsCache = new std::vector<CachedWeights>();
-    for (const auto &entry : *gWeightsCache) {
-        if (entry.radius == radius && fabsf(entry.sigma - sigma) < 1e-5f) {
-            return entry.buffer;
-        }
-    }
-    int32_t count = radius > 0 ? radius + 1 : 1;
-    std::vector<float> weights((size_t)count, 0.0f);
-    NGTheseusComputeGaussianWeights(radius, sigma, weights.data());
-    id<MTLBuffer> buf = [device newBufferWithBytes:weights.data()
-                                            length:weights.size() * sizeof(float)
-                                           options:MTLResourceStorageModeShared];
-    if (!buf) return nil;
-    if (gWeightsCache->size() >= 16) gWeightsCache->erase(gWeightsCache->begin());
-    gWeightsCache->push_back({radius, sigma, buf});
-    return buf;
-}
-
-static id<MTLTexture> CheckoutScratchLocked(id<MTLDevice> device,
-                                            NSUInteger width,
-                                            NSUInteger height,
-                                            MTLPixelFormat format) {
-    if (!gTexturePool) gTexturePool = new std::vector<PooledTexture>();
-    uint64_t seq = ++gPoolFrameSeq;
-    for (auto &slot : *gTexturePool) {
-        if (!slot.inUse && slot.width == width && slot.height == height && slot.format == format) {
-            slot.inUse = true;
-            slot.lastUsedFrame = seq;
-            return slot.texture;
-        }
-    }
-    // Only evict the least-recently-used idle texture once pool hits capacity so multi-size docks stay warm.
-    if (gTexturePool->size() >= kMaxPooledTextures) {
-        auto oldest = gTexturePool->end();
-        for (auto it = gTexturePool->begin(); it != gTexturePool->end(); ++it) {
-            if (!it->inUse && (oldest == gTexturePool->end() || it->lastUsedFrame < oldest->lastUsedFrame)) {
-                oldest = it;
-            }
-        }
-        if (oldest != gTexturePool->end()) {
-            gTexturePool->erase(oldest);
-        }
-    }
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                                                                    width:width
-                                                                                   height:height
-                                                                                mipmapped:NO];
-    desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-    desc.storageMode = MTLStorageModePrivate;
-    id<MTLTexture> tex = [device newTextureWithDescriptor:desc];
-    if (!tex) return nil;
-    if (gTexturePool->size() < kMaxPooledTextures) {
-        gTexturePool->push_back({tex, width, height, format, true, seq});
-    }
-    return tex;
-}
-
-static void CheckinScratchTriple(id<MTLTexture> t0, id<MTLTexture> t1, id<MTLTexture> t2) {
-    ScopedUnfairLock guard(&gRenderLock);
-    if (!gTexturePool) return;
-    for (auto &slot : *gTexturePool) {
-        if (slot.texture == t0 || slot.texture == t1 || slot.texture == t2) {
-            slot.inUse = false;
-        }
-    }
-}
-
-static void EncodeBlurPass(id<MTLCommandBuffer> commandBuffer,
-                           id<MTLRenderPipelineState> pipeline,
-                           id<MTLBuffer> quadBuffer,
-                           id<MTLTexture> srcTex,
-                           id<MTLTexture> dstTex,
-                           id<MTLBuffer> weightsBuffer,
-                           int32_t radius) {
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = dstTex;
-    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:pass];
-    if (!enc) return;
-    NGTheseusBlurParams blurParams;
-    // Step in destination texel coordinates so half-res pass 1 bilinearly averages 2x2 source blocks in one pass.
-    blurParams.texelSize = simd_make_float2(1.0f / (float)dstTex.width, 1.0f / (float)dstTex.height);
-    blurParams.blurRadius = radius;
-    blurParams.encodedAverage = 1;
-    [enc setRenderPipelineState:pipeline];
-    [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-    [enc setFragmentTexture:srcTex atIndex:0];
-    [enc setFragmentBytes:&blurParams length:sizeof(blurParams) atIndex:0];
-    [enc setFragmentBuffer:weightsBuffer offset:0 atIndex:1];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    [enc endEncoding];
 }
 
 } // namespace
@@ -377,6 +222,8 @@ void NGTheseusBuildClearParams(float widthPx,
                                bool hasCoarseBlur,
                                NGTheseusGlassParams *outParams) {
     if (!outParams) return;
+    // Kept for ABI compatibility; 029 never enables background Gaussian sampling.
+    (void)hasCoarseBlur;
     memset(outParams, 0, sizeof(*outParams));
 
     float scale = fminf(fmaxf(pixelsPerPoint, 0.5f), 4.0f);
@@ -452,7 +299,7 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->glassShadow = simd_make_float4(0.0f, 0.0f, dropShadowSigmaPt * scale, 8.03f * scale);
     outParams->glassHighlight = simd_make_float4(1.2666f, 1.0528f, 0.2f, isDark ? 0.0f : 1.0f);
     outParams->glassScale = simd_make_float4(scale, 0.0f, 0.0f, 0.0f);
-    outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, hasCoarseBlur ? 1.0f : 0.0f);
+    outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, 0.0f);
     outParams->glassBlurOpacity = simd_make_float4(1.0f, 0.5f, 0.5f, (shortSidePt * 0.5f) * scale);
     outParams->glassBlurSigma = simd_make_float4(fullSigmaPt * scale,
                                                  kBlurSoftnessPt * scale,
@@ -478,6 +325,15 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->glassHighlight.z *= 1.6f;
     outParams->glassShadow.z *= 1.6f;
     outParams->glassShadow.w *= 1.6f;
+    // 0.1.29: scale displacement amplitudes, NOT falloff heights, edge width,
+    // IOR or chromaticSpread (also used by highlight tint/split in the vendor shader).
+    outParams->mergeParams.w *= 0.75f;
+    outParams->chainInner.x *= 0.75f;
+    outParams->glassOuter.x *= 0.75f;
+    // 029追加授权: traditional contour/shade amplitudes only; bright lanes unchanged.
+    // The active native-glass dark band/shadow gains live in the derived shader.
+    outParams->lensContour *= 1.8f;
+    outParams->lensFall.z *= 1.8f;
 }
 
 BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
@@ -513,30 +369,15 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
         continuousCapsule = geometry->continuousCapsule;
     }
 
-    // Run Passes 1-4 (low-frequency Gaussian blurs) at half resolution while keeping
-    // sourceTexture and Pass 5 (glassRenderFragment rim/refraction) at full native @3x resolution.
-    NSUInteger blurW = (srcW >= 64) ? ((srcW + 1) / 2) : srcW;
-    NSUInteger blurH = (srcH >= 32) ? ((srcH + 1) / 2) : srcH;
-    float blurScaleX = (float)blurW / (float)srcW;
-    float blurScaleY = (float)blurH / (float)srcH;
-    float blurPixelsPerPoint = pixelsPerPoint * 0.5f * (blurScaleX + blurScaleY);
-
+    // One full-resolution composite. No blur specs, weights, downsampling or scratch textures.
     const NGRenderUniformKey uniformKey{vpW, vpH, radiusPt, pixelsPerPoint,
-                                        blurPixelsPerPoint, isDark, continuousCapsule};
+                                        0.0f, isDark, continuousCapsule};
     RenderUniformSet uniforms{};
-    int32_t detailRadius = 1, coarseRadius = 1;
-
     MTLPixelFormat destFormat = destinationTexture.pixelFormat;
-    MTLPixelFormat scratchFormat = destFormat;
 
     PipelineSet pipes{};
     id<MTLBuffer> quadBuffer = nil;
     id<MTLTexture> clearTex = nil;
-    id<MTLBuffer> detailWeights = nil;
-    id<MTLBuffer> coarseWeights = nil;
-    id<MTLTexture> scratchA = nil;
-    id<MTLTexture> detailTex = nil;
-    id<MTLTexture> coarseTex = nil;
 
     {
         ScopedUnfairLock guard(&gRenderLock);
@@ -547,47 +388,11 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
         clearTex = EnsureClearTextureLocked(device);
         if (!quadBuffer || !clearTex) return NO;
 
-        scratchA = CheckoutScratchLocked(device, blurW, blurH, scratchFormat);
-        if (!scratchA && scratchFormat != MTLPixelFormatBGRA8Unorm) {
-            scratchFormat = MTLPixelFormatBGRA8Unorm;
-            scratchA = CheckoutScratchLocked(device, blurW, blurH, scratchFormat);
-        }
-        if (!scratchA) return NO;
-
-        if (!EnsurePipelinesLocked(device, library, scratchFormat, destFormat, &pipes)) {
-            for (auto &slot : *gTexturePool) if (slot.texture == scratchA) { slot.inUse = false; break; }
-            return NO;
-        }
+        if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
         uniforms = gUniformCache.get(uniformKey, BuildRenderUniformSet);
-        detailRadius = uniforms.detailRadius;
-        coarseRadius = uniforms.coarseRadius;
-        detailWeights = WeightsBufferLocked(device, detailRadius, uniforms.detailSigma);
-        coarseWeights = WeightsBufferLocked(device, coarseRadius, uniforms.coarseSigma);
-        detailTex = CheckoutScratchLocked(device, blurW, blurH, scratchFormat);
-        coarseTex = CheckoutScratchLocked(device, blurW, blurH, scratchFormat);
-        if (!detailWeights || !coarseWeights || !detailTex || !coarseTex) {
-            for (auto &slot : *gTexturePool) {
-                if (slot.texture == scratchA || slot.texture == detailTex || slot.texture == coarseTex) {
-                    slot.inUse = false;
-                }
-            }
-            return NO;
-        }
     }
 
-    [commandBuffer addCompletedHandler:^(__unused id<MTLCommandBuffer> completed) {
-        CheckinScratchTriple(scratchA, detailTex, coarseTex);
-    }];
-
-    // Pass 1 & 2: detail separable Gaussian blur (source -> scratchA -> detailTex)
-    EncodeBlurPass(commandBuffer, pipes.blurV, quadBuffer, sourceTexture, scratchA, detailWeights, detailRadius);
-    EncodeBlurPass(commandBuffer, pipes.blurH, quadBuffer, scratchA, detailTex, detailWeights, detailRadius);
-
-    // Pass 3 & 4: coarse separable Gaussian blur (detailTex -> scratchA -> coarseTex)
-    EncodeBlurPass(commandBuffer, pipes.blurV, quadBuffer, detailTex, scratchA, coarseWeights, coarseRadius);
-    EncodeBlurPass(commandBuffer, pipes.blurH, quadBuffer, scratchA, coarseTex, coarseWeights, coarseRadius);
-
-    // Pass 5: original TheseusShaders.metal glassRenderFragment into QuartzCore destination
+    // Original glass optics with only the rim-background convolution removed at shader generation.
     const NGTheseusGlassParams &params = uniforms.glass;
     NGTheseusMergeShape mergeShapes[8];
     memset(mergeShapes, 0, sizeof(mergeShapes));
@@ -608,10 +413,10 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
 
     [enc setRenderPipelineState:pipes.composite];
     [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
-    [enc setFragmentTexture:detailTex atIndex:0];
+    [enc setFragmentTexture:sourceTexture atIndex:0];
     [enc setFragmentTexture:sourceTexture atIndex:1];
     [enc setFragmentTexture:clearTex atIndex:2];
-    [enc setFragmentTexture:coarseTex atIndex:3];
+    [enc setFragmentTexture:sourceTexture atIndex:3];
     [enc setFragmentTexture:clearTex atIndex:4];
     [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
     [enc setFragmentBytes:mergeShapes length:sizeof(mergeShapes) atIndex:1];
@@ -631,8 +436,5 @@ void NGTheseusRendererShutdown(void) {
     gUniformCache.clear();
     gLastPipelines = {};
     gPipelineLibrary = nil;
-    gLastScratchFormat = gLastDestFormat = MTLPixelFormatInvalid;
-    if (gTexturePool) gTexturePool->clear();
-    if (gWeightsCache) gWeightsCache->clear();
-    gPoolFrameSeq = 0;
+    gLastDestFormat = MTLPixelFormatInvalid;
 }
