@@ -1,8 +1,15 @@
-# 液态dock
+# dock27
 
 Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdock` for in-place upgrades.
 
-Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested 0.1.27 lighting adjustment below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
+Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested lighting/contour adjustments below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
+
+## 0.1.31 — lateral-only dark edge (-40%), edge glow (-20%), display name `dock27`
+
+Authorized relative to `0.1.30`:
+- **Remove top/bottom black lines & reduce lateral dark edge by 40%**: weight `ngDockPlatterShadeAlpha` outer 0–2px dark rings by `normalX^6` (`edgeWeight = nx2 * nx2 * nx2`) so top and bottom straight edges (`normalX = 0`) have zero black outline, and reduce the retained lateral dark-edge gain from `1.8×` to **`1.08×`** (`1.8 × 0.6`).
+- **Edge glow -20%**: reduce the clamped `glassRimComposite` glow delta from `0.60×` (`0.1.30`) to **`0.48×`** (`0.60 × 0.80`), keeping hue and band width intact.
+- **Display name**: change the user-visible plugin / PreferenceLoader / settings title to **`dock27`** (package ID `com.ning.glassswitchdock`, Author/Maintainer `Ning`, `0.1.30` `-20%` shadows, zero blur, `-25%` refraction, `0.1.28` theme handoff and all optimizations unchanged).
 
 ## 0.1.30 — edge glow -40% and shadows -20%
 

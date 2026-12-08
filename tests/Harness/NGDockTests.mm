@@ -409,16 +409,19 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     NSURL *referenceURL = [NGBundleResources() URLForResource:@"reference029" withExtension:@"metallib"];
     NSURL *undimmedURL = [NGBundleResources() URLForResource:@"reference029-undimmed" withExtension:@"metallib"];
     NSURL *fullGlowURL = [NGBundleResources() URLForResource:@"reference029-fullglow" withExtension:@"metallib"];
+    NSURL *prev030URL = [NGBundleResources() URLForResource:@"reference029-prev030" withExtension:@"metallib"];
     NSError *err = nil;
     id<MTLLibrary> library = libURL ? [device newLibraryWithURL:libURL error:&err] : nil;
     id<MTLLibrary> referenceLibrary = referenceURL ? [device newLibraryWithURL:referenceURL error:&err] : nil;
     id<MTLLibrary> undimmedLibrary = undimmedURL ? [device newLibraryWithURL:undimmedURL error:&err] : nil;
     id<MTLLibrary> fullGlowLibrary = fullGlowURL ? [device newLibraryWithURL:fullGlowURL error:&err] : nil;
-    [r check:device && queue && library && referenceLibrary && undimmedLibrary && fullGlowLibrary name:@"backboard.gpu.library_ready"
+    id<MTLLibrary> prev030Library = prev030URL ? [device newLibraryWithURL:prev030URL error:&err] : nil;
+    [r check:device && queue && library && referenceLibrary && undimmedLibrary && fullGlowLibrary && prev030Library name:@"backboard.gpu.library_ready"
         evidence:@{@"production": @"no-blur.metallib", @"oracle": @"reference029.metallib",
                    @"negative": @"reference029-undimmed.metallib", @"glowNegative": @"reference029-fullglow.metallib",
+                   @"prev030Negative": @"reference029-prev030.metallib",
                    @"error": err.description ?: @"none"}];
-    if (!device || !queue || !library || !referenceLibrary || !undimmedLibrary || !fullGlowLibrary) {
+    if (!device || !queue || !library || !referenceLibrary || !undimmedLibrary || !fullGlowLibrary || !prev030Library) {
         completion();
         return;
     }
@@ -629,8 +632,9 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     NSMutableDictionary *exactEvidence = [@{
         @"scenes": @12, @"comparedScenes": @(comparedScenes),
         @"expectedRenderer": @"NGReference029(frozen028)", @"lightingGain": @1.6,
-        @"edgeGlowGain": @0.6, @"shadowGainFrom029": @0.8,
-        @"refractionGain": @0.75, @"darkShadowGain": @1.44, @"darkRimGain": @1.8,
+        @"edgeGlowGain": @0.48, @"edgeGlowGainFrom030": @0.8, @"shadowGainFrom029": @0.8,
+        @"refractionGain": @0.75, @"darkShadowGain": @1.44, @"darkRimGain": @1.08,
+        @"lateralDarkGainFrom030": @0.6, @"topBottomBlackLineRemoved": @YES,
         @"backgroundBlur": @NO, @"comparedBytes": @(comparedBytes),
         @"differentBytes": @(differentBytes),
     } mutableCopy];
@@ -645,7 +649,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         name:@"backboard.gpu.dark80_native_contribution_verified"
         evidence:@{@"cases": @(comparedScenes), @"differentBytesFromUndimmed": @(darkDeltaBytes),
                    @"darkerPixelsFromUndimmed": @(darkerPixels),
-                   @"darkContributionMultiplier": @1.8, @"ringShadowMultiplier": @1.44,
+                   @"darkContributionMultiplier": @1.08, @"ringShadowMultiplier": @1.44,
                    @"nativeNegative": @"reference029-undimmed.metallib"}];
     [r check:comparedScenes == 12 && glowDeltaBytes > 0 && dimmerGlowPixels > 0 &&
               significantBrighterGlowPixels == 0 && maxBrighterJump255 <= 0.5
@@ -654,7 +658,8 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                    @"dimmerGlowPixels": @(dimmerGlowPixels),
                    @"significantBrighterGlowPixels": @(significantBrighterGlowPixels),
                    @"maxBrighterJump255": @(maxBrighterJump255),
-                   @"edgeGlowMultiplier": @0.6, @"nativeNegative": @"reference029-fullglow.metallib"}];
+                   @"edgeGlowMultiplier": @0.48, @"edgeGlowFrom030Multiplier": @0.8,
+                   @"nativeNegative": @"reference029-fullglow.metallib"}];
 
     // Flat center/alpha/bright-rim health with an original NGClearDockView snapshot
     // for metadata/readiness only; this is NOT whole-image parity with unadjusted 025.
@@ -686,9 +691,15 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             NSUInteger ow = [origSnap[@"width"] unsignedIntegerValue];
             NSUInteger oh = [origSnap[@"height"] unsignedIntegerValue];
             BOOL parityChecked = NO;
+            BOOL topBottomVerified = NO;
+            BOOL lateralReducedVerified = NO;
             double maxFaceErr255 = 999.0;
-            int rimLuma = 0, centerLuma = 0, fullRimLuma = 0;
-            double rimGlowReductionRatio = 0.0;
+            int rimLuma = 0, centerLuma = 0, fullRimLuma = 0, rim030Luma = 0;
+            double rimGlowReductionRatio = 0.0, rimGlowReductionFrom030Ratio = 0.0;
+            int curTopBottomDarkPixels = -1, prev030TopBottomDarkPixels = 0, topBottomBrighterVs030 = 0;
+            int curLateralDarkPixels = 0, lateralBrighterVs030 = 0, lateralDarkerVs030 = 0;
+            int curLateralMinLuma = 255, prev030LateralMinLuma = 255;
+            double lateralDarkReductionRatio = 0.0;
             if ([origSnap[@"ready"] boolValue] && ow >= 100 && oh >= 40) {
                 MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                               width:ow height:oh mipmapped:NO];
@@ -706,15 +717,18 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                 [flatSrc replaceRegion:MTLRegionMake2D(0, 0, ow, oh) mipmapLevel:0 withBytes:flat.data() bytesPerRow:ow * 4];
                 id<MTLTexture> bbOut = NGMakeDestinationTexture(device, ow, oh);
                 id<MTLTexture> bbOutFull = NGMakeDestinationTexture(device, ow, oh);
+                id<MTLTexture> bbOut030 = NGMakeDestinationTexture(device, ow, oh);
                 NGDockGeometryState parityGeo = { 358.0f, 88.0f, 30.0f, (float)ow / 358.0f, false, false, true };
                 id<MTLCommandBuffer> cbP = [queue commandBuffer];
                 BOOL okP = NGTheseusRenderToDestination(device, library, cbP, flatSrc, bbOut, &parityGeo, false);
                 BOOL okPF = NGReference029RenderToDestination(device, fullGlowLibrary, cbP, flatSrc, bbOutFull, &parityGeo, false);
+                BOOL okP30 = NGReference029RenderToDestination(device, prev030Library, cbP, flatSrc, bbOut030, &parityGeo, false);
                 [cbP commit];
                 [cbP waitUntilCompleted];
-                if (okP && okPF && cbP.status == MTLCommandBufferStatusCompleted) {
+                if (okP && okPF && okP30 && cbP.status == MTLCommandBufferStatusCompleted) {
                     auto bbPx = NGReadTextureBGRA(bbOut);
                     auto bbFullPx = NGReadTextureBGRA(bbOutFull);
+                    auto bb030Px = NGReadTextureBGRA(bbOut030);
                     NGWriteBGRAPNG(bbPx.data(), ow, oh, [r.output stringByAppendingPathComponent:@"backboard-theseus-clear.png"]);
                     // Analytical iOS 17 (.iOS27) GlassRim.clear face: black=0.125, white=1.08, saturation=1.06, maxLuma=1.0
                     double luma = 0.2126 * inR + 0.7152 * inG + 0.0722 * inB;
@@ -733,7 +747,7 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                     centerLuma = (int)lround(0.2126 * bbPx[ck + 2] + 0.7152 * bbPx[ck + 1] + 0.0722 * bbPx[ck + 0]);
 
                     // Sample top border rim band (~1-2 px inside top center edge)
-                    int maxRim = 0, maxFullRim = 0;
+                    int maxRim = 0, maxFullRim = 0, max030Rim = 0;
                     for (NSUInteger ry = 0; ry < MIN((NSUInteger)8, oh / 4); ++ry) {
                         size_t rk = (ry * ow + (ow / 2)) * 4;
                         if (bbPx[rk + 3] >= 200) {
@@ -744,21 +758,98 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                             int frl = (int)lround(0.2126 * bbFullPx[rk + 2] + 0.7152 * bbFullPx[rk + 1] + 0.0722 * bbFullPx[rk + 0]);
                             if (frl > maxFullRim) maxFullRim = frl;
                         }
+                        if (bb030Px[rk + 3] >= 200) {
+                            int r30 = (int)lround(0.2126 * bb030Px[rk + 2] + 0.7152 * bb030Px[rk + 1] + 0.0722 * bb030Px[rk + 0]);
+                            if (r30 > max030Rim) max030Rim = r30;
+                        }
                     }
                     rimLuma = maxRim;
                     fullRimLuma = maxFullRim;
+                    rim030Luma = max030Rim;
                     rimGlowReductionRatio = (fullRimLuma > centerLuma)
                         ? (double)(fullRimLuma - rimLuma) / (double)(fullRimLuma - centerLuma)
                         : 0.0;
+                    rimGlowReductionFrom030Ratio = (rim030Luma > centerLuma)
+                        ? (double)(rim030Luma - rimLuma) / (double)(rim030Luma - centerLuma)
+                        : 0.0;
                     parityChecked = (maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma) &&
-                                    (rimGlowReductionRatio >= 0.35) && (rimGlowReductionRatio <= 0.45);
+                                    (rimGlowReductionRatio >= 0.47) && (rimGlowReductionRatio <= 0.57) &&
+                                    (rimGlowReductionFrom030Ratio >= 0.15) && (rimGlowReductionFrom030Ratio <= 0.25);
+
+                    // Top & bottom straight edges (x = ow/4, ow/2, 3*ow/4): 0.1.31 removes the black line completely vs 0.1.30.
+                    int flatBgLuma = (int)lround((0.2126 * flat[2] + 0.7152 * flat[1] + 0.0722 * flat[0]));
+                    curTopBottomDarkPixels = 0;
+                    const NSUInteger tbXs[3] = { ow / 4, ow / 2, (ow * 3) / 4 };
+                    for (int xi = 0; xi < 3; ++xi) {
+                        NSUInteger tx = tbXs[xi];
+                        for (NSUInteger dy = 0; dy < 4; ++dy) {
+                            const NSUInteger ys[2] = { dy, oh - 1 - dy };
+                            for (int side = 0; side < 2; ++side) {
+                                size_t k = (ys[side] * ow + tx) * 4;
+                                if (bbPx[k + 3] >= 200 && bb030Px[k + 3] >= 200) {
+                                    int curL = (int)lround(0.2126 * bbPx[k + 2] + 0.7152 * bbPx[k + 1] + 0.0722 * bbPx[k + 0]);
+                                    int p30L = (int)lround(0.2126 * bb030Px[k + 2] + 0.7152 * bb030Px[k + 1] + 0.0722 * bb030Px[k + 0]);
+                                    if (curL < flatBgLuma - 2) ++curTopBottomDarkPixels;
+                                    if (p30L < flatBgLuma - 20) ++prev030TopBottomDarkPixels;
+                                    if (curL > p30L + 15) ++topBottomBrighterVs030;
+                                }
+                            }
+                        }
+                    }
+                    topBottomVerified = (curTopBottomDarkPixels == 0) &&
+                                        (prev030TopBottomDarkPixels >= 4) &&
+                                        (topBottomBrighterVs030 >= 4);
+
+                    // Left & right apexes (y = oh/2): 0.1.31 retains lateral contour and reduces it by 40% vs 0.1.30.
+                    for (NSUInteger dx = 0; dx < 4; ++dx) {
+                        const NSUInteger xs[2] = { dx, ow - 1 - dx };
+                        for (int side = 0; side < 2; ++side) {
+                            size_t k = ((oh / 2) * ow + xs[side]) * 4;
+                            if (bbPx[k + 3] >= 200 && bb030Px[k + 3] >= 200) {
+                                int curL = (int)lround(0.2126 * bbPx[k + 2] + 0.7152 * bbPx[k + 1] + 0.0722 * bbPx[k + 0]);
+                                int p30L = (int)lround(0.2126 * bb030Px[k + 2] + 0.7152 * bb030Px[k + 1] + 0.0722 * bb030Px[k + 0]);
+                                if (curL < curLateralMinLuma) curLateralMinLuma = curL;
+                                if (p30L < prev030LateralMinLuma) prev030LateralMinLuma = p30L;
+                                if (curL < flatBgLuma - 15) {
+                                    ++curLateralDarkPixels;
+                                    if (curL > p30L + 10) ++lateralBrighterVs030;
+                                }
+                                if (curL < p30L) ++lateralDarkerVs030;
+                            }
+                        }
+                    }
+                    lateralDarkReductionRatio = (flatBgLuma > prev030LateralMinLuma)
+                        ? 1.0 - (double)(flatBgLuma - curLateralMinLuma) / (double)(flatBgLuma - prev030LateralMinLuma)
+                        : 0.0;
+                    lateralReducedVerified = (curLateralDarkPixels >= 2) &&
+                                             (lateralBrighterVs030 >= 2) &&
+                                             (lateralDarkerVs030 == 0) &&
+                                             (lateralDarkReductionRatio >= 0.35) &&
+                                             (lateralDarkReductionRatio <= 0.45);
                 }
             }
             [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
                 name:@"backboard.gpu.optics029_face_alpha_rim_health"
             evidence:@{@"maxFaceErr255": @(maxFaceErr255), @"centerLuma": @(centerLuma), @"rimLuma": @(rimLuma),
-                       @"fullRimLuma": @(fullRimLuma), @"rimGlowReductionRatio": @(rimGlowReductionRatio),
+                       @"rim030Luma": @(rim030Luma), @"fullRimLuma": @(fullRimLuma),
+                       @"rimGlowReductionRatio": @(rimGlowReductionRatio),
+                       @"rimGlowReductionFrom030Ratio": @(rimGlowReductionFrom030Ratio),
                        @"origMeta": origMeta ?: @{}, @"origSnap": origSnap ?: @{}}];
+            [r check:topBottomVerified
+                name:@"backboard.gpu.top_bottom_black_line_removed_verified"
+            evidence:@{@"curTopBottomDarkPixels": @(curTopBottomDarkPixels),
+                       @"prev030TopBottomDarkPixels": @(prev030TopBottomDarkPixels),
+                       @"topBottomBrighterVs030": @(topBottomBrighterVs030),
+                       @"nativeNegative": @"reference029-prev030.metallib"}];
+            [r check:lateralReducedVerified
+                name:@"backboard.gpu.lateral_dark_edge_reduced40_verified"
+            evidence:@{@"curLateralDarkPixels": @(curLateralDarkPixels),
+                       @"lateralBrighterVs030": @(lateralBrighterVs030),
+                       @"lateralDarkerVs030": @(lateralDarkerVs030),
+                       @"curLateralMinLuma": @(curLateralMinLuma),
+                       @"prev030LateralMinLuma": @(prev030LateralMinLuma),
+                       @"lateralDarkReductionRatio": @(lateralDarkReductionRatio),
+                       @"nativeNegative": @"reference029-prev030.metallib"}];
             NGTheseusRendererShutdown();
             completion();
         });

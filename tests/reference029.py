@@ -8,7 +8,46 @@ GPU stutter/thermal optimizations produce 0 different bytes.
 """
 import hashlib
 
-DARK_HELPER_ORACLE = '''static float ngOracleCoverage(float d, float nx, float ny) {
+DARK_HELPER_LATERAL = '''static float ngOracleCoverage(float d, float nx, float ny) {
+    float hi = max(abs(nx), abs(ny));
+    float lo = min(abs(nx), abs(ny));
+    float outR = (hi + lo) * 0.5f;
+    float ad = abs(d);
+    if (ad >= outR) return d < 0.0f ? 1.0f : 0.0f;
+    if (ad <= (hi - lo) * 0.5f || lo < 0.0001f) return clamp(0.5f - d / hi, 0.0f, 1.0f);
+    float tail = outR - ad;
+    float a = tail * tail / (2.0f * hi * lo);
+    return d < 0.0f ? 1.0f - a : a;
+}
+
+static float ngOracleShade(float d, float nx, float ny, bool dark) {
+    float nx2 = nx * nx;
+    float edgeWeight = nx2 * nx2 * nx2;
+    float inside = ngOracleCoverage(d, nx, ny);
+    float alpha = 0.0f;
+    if (edgeWeight > 0.0001f) {
+        float near = ngOracleCoverage(d - 1.0f, nx, ny);
+        float far = ngOracleCoverage(d - 2.0f, nx, ny);
+        alpha = (near - inside) * ((dark ? 0.70f : 0.35f) * edgeWeight)
+            + (far - near) * ((dark ? 0.34f : 0.17f) * edgeWeight);
+    }
+    if (inside > 0.0f) {
+        float depth = max(-d, 0.0f);
+        float bodyShade = 0.0f;
+        if (ny < 0.0f) {
+            float top = (depth - 33.0f) / 18.0f;
+            bodyShade += 0.016f * exp(-top * top) * ny * ny;
+        }
+        float lat = depth / 35.0f;
+        bodyShade += 0.021f * exp(-lat * lat) * nx2;
+        alpha += bodyShade * inside;
+    }
+    return alpha;
+}
+
+'''
+
+DARK_HELPER_360 = '''static float ngOracleCoverage(float d, float nx, float ny) {
     float hi = max(abs(nx), abs(ny));
     float lo = min(abs(nx), abs(ny));
     float outR = (hi + lo) * 0.5f;
@@ -73,7 +112,7 @@ NEW_BAND_ORACLE = '''    (void)halfBack;
     }'''
 
 
-def reference_shader(original, dark80=True, glow_reduced40=True):
+def reference_shader(original, dark80=True, glow_mix=0.48, lateral_only=True, shade_gain=1.08):
     if hashlib.sha256(original.encode()).hexdigest() != '608b0a6dd118a035c72c84009b56233d69e42b3020e95e9b184e72bf250db3fd':
         raise ValueError('reference requires original immutable shader')
     start = original.index('static float3 glassHalfResBackdrop(')
@@ -90,17 +129,18 @@ def reference_shader(original, dark80=True, glow_reduced40=True):
     assert source.count('    float s = -frameD;') == 1
     glow_anchor = '    color += light * (glassVibrancy(color, params.glassHighlight) - color);'
     assert source.count(glow_anchor) == 1
-    source = source.replace('static half4 glassRimComposite(', DARK_HELPER_ORACLE + 'static half4 glassRimComposite(', 1)
+    helper = DARK_HELPER_LATERAL if lateral_only else DARK_HELPER_360
+    source = source.replace('static half4 glassRimComposite(', helper + 'static half4 glassRimComposite(', 1)
     source = source.replace(OLD_BAND, NEW_BAND_ORACLE, 1)
     if dark80:
-        # 1.8x Option B dark-edge contour; params.glassShadow.x already holds 0.06f * 1.8f * 0.8f.
+        gain_lit = f'{shade_gain:.2f}f' if abs(shade_gain - round(shade_gain, 2)) < 1e-6 else f'{shade_gain:.6f}f'
         shade_stmt = (
             '    float shadeAlpha = ngOracleShade(frameD, n.x, n.y, params.glassHighlight.w < 0.5);\n'
-            '    color *= 1.0 - clamp(shadeAlpha * 1.8f, 0.0f, 1.0f);\n'
+            f'    color *= 1.0 - clamp(shadeAlpha * {gain_lit}, 0.0f, 1.0f);\n'
             '    float s = -frameD;'
         )
     else:
-        # Negative control: unboosted 1.0x Option B baseline (1.0x edgeShade + 0.06f ring shadow).
+        # Negative control: unboosted 1.0x lateral contour + 0.06f ring shadow.
         assert source.count('params.glassShadow.x * clamp(ring, 0.0, 1.0)') == 1
         source = source.replace(
             'params.glassShadow.x * clamp(ring, 0.0, 1.0)',
@@ -113,12 +153,13 @@ def reference_shader(original, dark80=True, glow_reduced40=True):
             '    float s = -frameD;'
         )
     source = source.replace('    float s = -frameD;', shade_stmt, 1)
-    if glow_reduced40:
+    if glow_mix < 0.9999:
+        glow_lit = f'{glow_mix:.2f}f'
         reduced_glow = (
             '    if (light > 0.0f) {\n'
             '        float3 glowed = clamp(color + light * (glassVibrancy(color, params.glassHighlight) - color), 0.0f, 1.0f);\n'
             '        float3 baseClamped = clamp(color, 0.0f, 1.0f);\n'
-            '        color = mix(baseClamped, glowed, 0.6f);\n'
+            f'        color = mix(baseClamped, glowed, {glow_lit});\n'
             '    }'
         )
         source = source.replace(glow_anchor, reduced_glow, 1)

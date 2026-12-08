@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Generate the narrowly authorized 029 Option B shader variant; never edit Vendor bytes.
+"""Generate the narrowly authorized 029 Option B + 0.1.30/0.1.31 shader variant; never edit Vendor bytes.
 
-Authorized 029 Option B + byte-exact GPU stutter/thermal optimizations:
+Authorized 0.1.31 + 029/030 byte-exact GPU stutter/thermal optimizations:
 - Remove the 25-tap rim background convolution (glassHalfResBackdrop).
-- Replace the legacy Clear no-op side band with analytic AA dark rim contour
-  (1.8x gain, before unchanged 0.1.28 edge highlights/glow).
-- Keep native inner ring shadow (params.glassShadow.x = 0.06 * 1.8) active while
-  external drop shadow is cast unclipped by the native host CALayer in NGDock.mm.
+- Replace the legacy Clear no-op side band with lateral-only (normalX^6) analytic AA
+  dark rim contour at 1.08x (-40% vs 0.1.30's 1.8x, zero top/bottom black lines),
+  followed by 0.48x edge glow/highlights (-20% vs 0.1.30's 0.60x).
+- Keep native inner ring shadow (params.glassShadow.x = 0.06 * 1.8 * 0.8 = 0.0864) active
+  while external drop shadow is cast unclipped by the native host CALayer in NGDock.mm.
 - Eliminate strictly dead native-glass per-pixel GPU work:
   1. Skip unused chainNormal (nq) and chainItem SDF + itemTexture.sample when nativeGlass.
   2. Skip nativeGlassNormal in the chain refraction loop when dq >= innerH (chainFalloff == 0)
@@ -33,7 +34,7 @@ RIM_FETCH_NEW = (
     '                float3 halfBack = back;'
 )
 
-DARK_EDGE_HELPER = '''// 0.1.29 Option B: analytic AA dark-edge contour in physical pixels (1.8x gain).
+DARK_EDGE_HELPER = '''// 0.1.31: lateral-only (normalX^6) analytic AA dark-edge contour in physical pixels (1.08x = 1.8x * 0.6).
 static float ngDockPlatterCoverage(float distance, float normalX, float normalY) {
     float major = max(abs(normalX), abs(normalY));
     float minor = min(abs(normalX), abs(normalY));
@@ -49,14 +50,18 @@ static float ngDockPlatterCoverage(float distance, float normalX, float normalY)
 }
 
 static float ngDockPlatterShadeAlpha(float distance, float normalX, float normalY, bool isDark) {
+    float nx2 = normalX * normalX;
+    float edgeWeight = nx2 * nx2 * nx2;
     float inside = 1.0f;
     float shadeAlpha = 0.0f;
     if (distance >= -3.0f) {
         inside = ngDockPlatterCoverage(distance, normalX, normalY);
-        float near = ngDockPlatterCoverage(distance - 1.0f, normalX, normalY);
-        float far = ngDockPlatterCoverage(distance - 2.0f, normalX, normalY);
-        shadeAlpha = (near - inside) * (isDark ? 0.70f : 0.35f)
-            + (far - near) * (isDark ? 0.34f : 0.17f);
+        if (edgeWeight > 0.0001f) {
+            float near = ngDockPlatterCoverage(distance - 1.0f, normalX, normalY);
+            float far = ngDockPlatterCoverage(distance - 2.0f, normalX, normalY);
+            shadeAlpha = (near - inside) * ((isDark ? 0.70f : 0.35f) * edgeWeight)
+                + (far - near) * ((isDark ? 0.34f : 0.17f) * edgeWeight);
+        }
     }
     if (inside > 0.0f) {
         float depth = max(-distance, 0.0f);
@@ -66,7 +71,7 @@ static float ngDockPlatterShadeAlpha(float distance, float normalX, float normal
             bodyShade += 0.016f * exp(-top * top) * normalY * normalY;
         }
         float lateral = depth / 35.0f;
-        bodyShade += 0.021f * exp(-lateral * lateral) * normalX * normalX;
+        bodyShade += 0.021f * exp(-lateral * lateral) * nx2;
         shadeAlpha += bodyShade * inside;
     }
     return shadeAlpha;
@@ -122,9 +127,9 @@ OLD_LIGHT_BLOCK = '''    float s = -frameD;
             + glassLight(s, fw, glowHeight, GLASS_GLOW_COS, GLASS_GLOW_REMAP, -1.0, -up);
     color += light * (glassVibrancy(color, params.glassHighlight) - color);'''
 
-NEW_LIGHT_BLOCK = '''    // Option B: dark-edge contour at 1.8x before -40% (0.6x) edge glow/highlights.
+NEW_LIGHT_BLOCK = '''    // 0.1.31: lateral-only dark-edge contour at 1.08x (-40% vs 0.1.30's 1.8x) before 0.48x edge glow (-20% vs 0.1.30's 0.60x).
     float shadeAlpha = ngDockPlatterShadeAlpha(frameD, n.x, n.y, params.glassHighlight.w < 0.5);
-    color *= 1.0 - clamp(shadeAlpha * 1.8f, 0.0f, 1.0f);
+    color *= 1.0 - clamp(shadeAlpha * 1.08f, 0.0f, 1.0f);
     float s = -frameD;
     float glowHeight = GLASS_GLOW_HEIGHT_PT * px;
     if (s > -fw && s < glowHeight + fw) {
@@ -141,7 +146,7 @@ NEW_LIGHT_BLOCK = '''    // Option B: dark-edge contour at 1.8x before -40% (0.6
         if (light > 0.0f) {
             float3 glowed = clamp(color + light * (glassVibrancy(color, params.glassHighlight) - color), 0.0f, 1.0f);
             float3 baseClamped = clamp(color, 0.0f, 1.0f);
-            color = mix(baseClamped, glowed, 0.6f);
+            color = mix(baseClamped, glowed, 0.48f);
         }
     }'''
 

@@ -20,23 +20,23 @@ class MetadataCompression(unittest.TestCase):
     def test_name_author_and_upgrade_identity(self):
         cfg=json.loads((ROOT/'packaging/config.json').read_text())
         control=dict(line.split(': ',1) for line in (ROOT/'control').read_text().splitlines() if ': ' in line)
-        self.assertEqual(cfg['name'],'液态dock')
+        self.assertEqual(cfg['name'],'dock27')
         self.assertEqual(cfg['author'],'Ning')
-        for key,expected in [('Name','液态dock'),('Author','Ning'),('Maintainer','Ning'),('Version',cfg['version'])]:
+        for key,expected in [('Name','dock27'),('Author','Ning'),('Maintainer','Ning'),('Version',cfg['version'])]:
             self.assertEqual(control[key],expected)
         self.assertEqual(cfg['package'],'com.ning.glassswitchdock')
         def plist(p):return plistlib.loads((ROOT/p).read_bytes())
         info=plist('prefs/Resources/Info.plist')
-        self.assertEqual(info['CFBundleName'],'液态dock')
+        self.assertEqual(info['CFBundleName'],'dock27')
         self.assertEqual(info['CFBundleVersion'],cfg['version'])
         self.assertEqual(info['CFBundleShortVersionString'],cfg['version'])
-        self.assertEqual(plist('prefs/Resources/entry.plist')['entry']['label'],'液态dock')
-        self.assertEqual(plist('prefs/Resources/Root.plist')['title'],'液态dock')
+        self.assertEqual(plist('prefs/Resources/entry.plist')['entry']['label'],'dock27')
+        self.assertEqual(plist('prefs/Resources/Root.plist')['title'],'dock27')
 
     def test_xz_is_lossless_deterministic_and_dpkg_readable(self):
         with tempfile.TemporaryDirectory(prefix='ng-xz-') as temp:
             root=Path(temp); stage=root/'stage'; ctrl=stage/'DEBIAN'; ctrl.mkdir(parents=True)
-            (ctrl/'control').write_text('Package: ng-lossless-test\nName: 液态dock\nVersion: 1.0\nArchitecture: all\nMaintainer: Ning\nDescription: Test fixture\n')
+            (ctrl/'control').write_text('Package: ng-lossless-test\nName: dock27\nVersion: 1.0\nArchitecture: all\nMaintainer: Ning\nDescription: Test fixture\n')
             payload=stage/'usr/lib'; payload.mkdir(parents=True)
             expected=bytes(range(256))*2000
             (payload/'fixture.dylib').write_bytes(expected)
@@ -57,7 +57,7 @@ class MetadataCompression(unittest.TestCase):
                 subprocess.run([dpkg,'-x',str(output),str(out)],check=True,capture_output=True)
                 self.assertEqual((out/'usr/lib/fixture.dylib').read_bytes(),expected)
                 info=subprocess.run([dpkg,'-f',str(output),'Name'],check=True,capture_output=True,text=True)
-                self.assertEqual(info.stdout.strip(),'液态dock')
+                self.assertEqual(info.stdout.strip(),'dock27')
             print('DEB_XZ_ROUNDTRIP_OK deterministic=PASS payload_bytes=512000 memory<=16MiB')
 
 if __name__=='__main__':unittest.main()

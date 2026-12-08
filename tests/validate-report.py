@@ -34,6 +34,8 @@ BACKBOARD = (
     'backboard.gpu.optics029_high_frequency_no_blur',
     'backboard.gpu.dark80_native_contribution_verified',
     'backboard.gpu.edge_glow_reduced40_verified',
+    'backboard.gpu.top_bottom_black_line_removed_verified',
+    'backboard.gpu.lateral_dark_edge_reduced40_verified',
 )
 
 
@@ -92,9 +94,12 @@ def validate(path):
                     type(evidence.get('comparedBytes')) is int and evidence['comparedBytes'] > 0 and
                     type(evidence.get('differentBytes')) is int and evidence['differentBytes'] == 0 and
                     evidence.get('expectedRenderer') == 'NGReference029(frozen028)' and
-                    evidence.get('lightingGain') == 1.6 and evidence.get('edgeGlowGain') == 0.6 and
+                    evidence.get('lightingGain') == 1.6 and evidence.get('edgeGlowGain') == 0.48 and
+                    evidence.get('edgeGlowGainFrom030') == 0.8 and
                     evidence.get('shadowGainFrom029') == 0.8 and evidence.get('refractionGain') == 0.75 and
-                    evidence.get('darkShadowGain') == 1.44 and evidence.get('darkRimGain') == 1.8 and
+                    evidence.get('darkShadowGain') == 1.44 and evidence.get('darkRimGain') == 1.08 and
+                    evidence.get('lateralDarkGainFrom030') == 0.6 and
+                    evidence.get('topBottomBlackLineRemoved') is True and
                     evidence.get('backgroundBlur') is False):
                 errors.append('invalid 029 independent GPU evidence: ' + check['id'])
         if check.get('id') == 'backboard.gpu.optics029_high_frequency_no_blur':
@@ -103,14 +108,15 @@ def validate(path):
                     evidence['minimumAdjacentContrast255'] >= 80):
                 errors.append('invalid sharp high-frequency evidence')
         if check.get('id') == 'backboard.gpu.dark80_native_contribution_verified':
-            if not (evidence.get('cases') == 12 and evidence.get('darkContributionMultiplier') == 1.8 and
+            if not (evidence.get('cases') == 12 and evidence.get('darkContributionMultiplier') == 1.08 and
                     evidence.get('ringShadowMultiplier') == 1.44 and
                     type(evidence.get('differentBytesFromUndimmed')) is int and evidence['differentBytesFromUndimmed'] > 0 and
                     type(evidence.get('darkerPixelsFromUndimmed')) is int and evidence['darkerPixelsFromUndimmed'] > 0 and
                     evidence.get('nativeNegative') == 'reference029-undimmed.metallib'):
                 errors.append('invalid dark-edge negative-control evidence')
         if check.get('id') == 'backboard.gpu.edge_glow_reduced40_verified':
-            if not (evidence.get('cases') == 12 and evidence.get('edgeGlowMultiplier') == 0.6 and
+            if not (evidence.get('cases') == 12 and evidence.get('edgeGlowMultiplier') == 0.48 and
+                    evidence.get('edgeGlowFrom030Multiplier') == 0.8 and
                     type(evidence.get('differentBytesFromFullGlow')) is int and evidence['differentBytesFromFullGlow'] > 0 and
                     type(evidence.get('dimmerGlowPixels')) is int and evidence['dimmerGlowPixels'] > 0 and
                     evidence.get('significantBrighterGlowPixels') == 0 and
@@ -120,8 +126,24 @@ def validate(path):
                 errors.append('invalid edge-glow reduction negative-control evidence')
         if check.get('id') == 'backboard.gpu.optics029_face_alpha_rim_health':
             ratio = evidence.get('rimGlowReductionRatio')
-            if not (isinstance(ratio, (int, float)) and 0.35 <= ratio <= 0.45):
-                errors.append('invalid 40% rim glow reduction ratio')
+            ratio030 = evidence.get('rimGlowReductionFrom030Ratio')
+            if not (isinstance(ratio, (int, float)) and 0.47 <= ratio <= 0.57 and
+                    isinstance(ratio030, (int, float)) and 0.15 <= ratio030 <= 0.25):
+                errors.append('invalid 0.1.31 rim glow reduction ratio')
+        if check.get('id') == 'backboard.gpu.top_bottom_black_line_removed_verified':
+            if not (evidence.get('curTopBottomDarkPixels') == 0 and
+                    type(evidence.get('prev030TopBottomDarkPixels')) is int and evidence['prev030TopBottomDarkPixels'] >= 4 and
+                    type(evidence.get('topBottomBrighterVs030')) is int and evidence['topBottomBrighterVs030'] >= 4 and
+                    evidence.get('nativeNegative') == 'reference029-prev030.metallib'):
+                errors.append('invalid top/bottom black-line removal evidence')
+        if check.get('id') == 'backboard.gpu.lateral_dark_edge_reduced40_verified':
+            lratio = evidence.get('lateralDarkReductionRatio')
+            if not (type(evidence.get('curLateralDarkPixels')) is int and evidence['curLateralDarkPixels'] >= 2 and
+                    type(evidence.get('lateralBrighterVs030')) is int and evidence['lateralBrighterVs030'] >= 2 and
+                    evidence.get('lateralDarkerVs030') == 0 and
+                    isinstance(lratio, (int, float)) and 0.35 <= lratio <= 0.45 and
+                    evidence.get('nativeNegative') == 'reference029-prev030.metallib'):
+                errors.append('invalid lateral dark-edge -40% evidence')
         if check.get('id', '').startswith('screenshot.'):
             png(evidence.get('file', ''))
         if check.get('id', '').endswith('backdrop_change_changes_real_gpu_pixels'):
