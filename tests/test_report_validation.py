@@ -63,15 +63,15 @@ class ReportValidation(unittest.TestCase):
         valid={'scenes':12,'comparedScenes':12,'comparedBytes':115200000,'differentBytes':0,
                'expectedRenderer':'NGReference029(frozen028)','lightingGain':1.6,
                'edgeGlowGain':0.48,'edgeGlowGainFrom030':0.8,'shadowGainFrom029':0.8,'refractionGain':0.75,
-               'darkShadowGain':1.44,'darkRimGain':1.08,'lateralDarkGainFrom030':0.6,
+               'darkShadowGain':1.44,'originalSideBandRestored':True,
                'topBottomBlackLineRemoved':True,'backgroundBlur':False}
         invalid=[{},[],None]
         for change in ({'scenes':11},{'comparedScenes':11},{'comparedBytes':0},{'differentBytes':1},
                        {'differentBytes':False},{'comparedBytes':True},
                        {'expectedRenderer':'NGBaseline025'},{'lightingGain':1.0},
                        {'edgeGlowGain':0.6},{'edgeGlowGainFrom030':1.0},{'shadowGainFrom029':1.0},
-                       {'refractionGain':1.0},{'darkShadowGain':1.8},{'darkRimGain':1.8},
-                       {'lateralDarkGainFrom030':1.0},{'topBottomBlackLineRemoved':False},{'backgroundBlur':True}):
+                       {'refractionGain':1.0},{'darkShadowGain':1.8},
+                       {'originalSideBandRestored':False},{'topBottomBlackLineRemoved':False},{'backgroundBlur':True}):
             invalid.append(dict(valid,**change))
         for evidence in invalid:
             with self.subTest(evidence=evidence):
@@ -82,7 +82,7 @@ class ReportValidation(unittest.TestCase):
                             'checks':[{'id':check_id,'passed':True,'evidence':valid}]})
         self.assertNotIn('invalid 029 independent GPU evidence: '+check_id,result['errors'])
 
-    def test_edge_glow_reduction_and_lateral_contour_evidence_requires_ratios_and_zero_top_bottom(self):
+    def test_edge_glow_reduction_and_original_lateral_band_evidence(self):
         good_glow={'cases':12,'edgeGlowMultiplier':0.48,'edgeGlowFrom030Multiplier':0.8,
                    'differentBytesFromFullGlow':500000,'dimmerGlowPixels':200000,
                    'significantBrighterGlowPixels':0,'maxBrighterJump255':0.213,
@@ -92,6 +92,13 @@ class ReportValidation(unittest.TestCase):
             result=self.verify({'schema':1,'status':'passed','failures':0,
                                 'checks':[{'id':'backboard.gpu.edge_glow_reduced40_verified','passed':True,'evidence':bad}]})
             self.assertIn('invalid edge-glow reduction negative-control evidence',result['errors'])
+        good_ring={'cases':12,'ringShadowMultiplier':1.44,'ringShadowOpacity':0.0864,
+                   'differentBytesFromNoShadow':100000,'darkerPixelsFromNoShadow':20000,
+                   'nativeNegative':'reference029-noshadow.metallib'}
+        for bad_ring in (dict(good_ring, darkerPixelsFromNoShadow=0), dict(good_ring, ringShadowOpacity=0.0)):
+            result=self.verify({'schema':1,'status':'passed','failures':0,
+                                'checks':[{'id':'backboard.gpu.inner_ring_shadow_verified','passed':True,'evidence':bad_ring}]})
+            self.assertIn('invalid inner ring-shadow negative-control evidence',result['errors'])
         good_health={'maxFaceErr255':0.45,'centerLuma':150,'rimLuma':183,'rim030Luma':191,'fullRimLuma':218,
                      'rimGlowReductionRatio':0.515,'rimGlowReductionFrom030Ratio':0.195}
         for bad_kw in ({'rimGlowReductionRatio':0.40}, {'rimGlowReductionRatio':0.65},
@@ -99,29 +106,32 @@ class ReportValidation(unittest.TestCase):
             result=self.verify({'schema':1,'status':'passed','failures':0,
                                 'checks':[{'id':'backboard.gpu.optics029_face_alpha_rim_health','passed':True,
                                            'evidence':dict(good_health, **bad_kw)}]})
-            self.assertIn('invalid 0.1.31 rim glow reduction ratio',result['errors'])
+            self.assertIn('invalid 0.1.32 rim glow reduction ratio',result['errors'])
         good_tb={'curTopBottomDarkPixels':0,'prev030TopBottomDarkPixels':6,'topBottomBrighterVs030':12,
                  'nativeNegative':'reference029-prev030.metallib'}
         for bad_tb in (dict(good_tb, curTopBottomDarkPixels=1), dict(good_tb, prev030TopBottomDarkPixels=2)):
             result=self.verify({'schema':1,'status':'passed','failures':0,
                                 'checks':[{'id':'backboard.gpu.top_bottom_black_line_removed_verified','passed':True,'evidence':bad_tb}]})
             self.assertIn('invalid top/bottom black-line removal evidence',result['errors'])
-        good_lat={'curLateralDarkPixels':4,'lateralBrighterVs030':4,'lateralDarkerVs030':0,
-                  'curLateralMinLuma':92,'prev030LateralMinLuma':70,'lateralDarkReductionRatio':0.407,
-                  'nativeNegative':'reference029-prev030.metallib'}
-        for bad_lat in (dict(good_lat, curLateralDarkPixels=0), dict(good_lat, lateralDarkReductionRatio=0.10),
-                        dict(good_lat, lateralDarkerVs030=1)):
+        good_lat={'curLateralCustomDarkPixels':0,'prev031LateralCustomDarkPixels':4,
+                  'lateralBrighterVs031':6,'lateralDarkerVs031':0,'differentBytesFromPrev031':42000,
+                  'curLateralMinLuma':125,'prev031LateralMinLuma':84,
+                  'nativeNegative':'reference029-prev031.metallib'}
+        for bad_lat in (dict(good_lat, curLateralCustomDarkPixels=1), dict(good_lat, prev031LateralCustomDarkPixels=1),
+                        dict(good_lat, lateralDarkerVs031=1), dict(good_lat, differentBytesFromPrev031=0)):
             result=self.verify({'schema':1,'status':'passed','failures':0,
-                                'checks':[{'id':'backboard.gpu.lateral_dark_edge_reduced40_verified','passed':True,'evidence':bad_lat}]})
-            self.assertIn('invalid lateral dark-edge -40% evidence',result['errors'])
+                                'checks':[{'id':'backboard.gpu.original_lateral_edge_restored_verified','passed':True,'evidence':bad_lat}]})
+            self.assertIn('invalid original lateral dark-edge restoration evidence',result['errors'])
         ok=self.verify({'schema':1,'status':'passed','failures':0,
                         'checks':[{'id':'backboard.gpu.edge_glow_reduced40_verified','passed':True,'evidence':good_glow},
+                                  {'id':'backboard.gpu.inner_ring_shadow_verified','passed':True,'evidence':good_ring},
                                   {'id':'backboard.gpu.optics029_face_alpha_rim_health','passed':True,'evidence':good_health},
                                   {'id':'backboard.gpu.top_bottom_black_line_removed_verified','passed':True,'evidence':good_tb},
-                                  {'id':'backboard.gpu.lateral_dark_edge_reduced40_verified','passed':True,'evidence':good_lat}]})
+                                  {'id':'backboard.gpu.original_lateral_edge_restored_verified','passed':True,'evidence':good_lat}]})
         self.assertNotIn('invalid edge-glow reduction negative-control evidence',ok['errors'])
-        self.assertNotIn('invalid 0.1.31 rim glow reduction ratio',ok['errors'])
+        self.assertNotIn('invalid inner ring-shadow negative-control evidence',ok['errors'])
+        self.assertNotIn('invalid 0.1.32 rim glow reduction ratio',ok['errors'])
         self.assertNotIn('invalid top/bottom black-line removal evidence',ok['errors'])
-        self.assertNotIn('invalid lateral dark-edge -40% evidence',ok['errors'])
+        self.assertNotIn('invalid original lateral dark-edge restoration evidence',ok['errors'])
 
 if __name__=='__main__': unittest.main()

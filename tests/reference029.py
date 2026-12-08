@@ -112,7 +112,8 @@ NEW_BAND_ORACLE = '''    (void)halfBack;
     }'''
 
 
-def reference_shader(original, dark80=True, glow_mix=0.48, lateral_only=True, shade_gain=1.08):
+def reference_shader(original, original_band=True, dark_custom=False, glow_mix=0.48,
+                     lateral_only=True, shade_gain=1.08, no_ring_shadow=False):
     if hashlib.sha256(original.encode()).hexdigest() != '608b0a6dd118a035c72c84009b56233d69e42b3020e95e9b184e72bf250db3fd':
         raise ValueError('reference requires original immutable shader')
     start = original.index('static float3 glassHalfResBackdrop(')
@@ -129,30 +130,25 @@ def reference_shader(original, dark80=True, glow_mix=0.48, lateral_only=True, sh
     assert source.count('    float s = -frameD;') == 1
     glow_anchor = '    color += light * (glassVibrancy(color, params.glassHighlight) - color);'
     assert source.count(glow_anchor) == 1
-    helper = DARK_HELPER_LATERAL if lateral_only else DARK_HELPER_360
-    source = source.replace('static half4 glassRimComposite(', helper + 'static half4 glassRimComposite(', 1)
-    source = source.replace(OLD_BAND, NEW_BAND_ORACLE, 1)
-    if dark80:
+    if no_ring_shadow:
+        assert source.count('params.glassShadow.x * clamp(ring, 0.0, 1.0)') == 1
+        source = source.replace(
+            'params.glassShadow.x * clamp(ring, 0.0, 1.0)',
+            '0.0f * clamp(ring, 0.0, 1.0)',
+            1,
+        )
+    if not original_band:
+        source = source.replace(OLD_BAND, NEW_BAND_ORACLE, 1)
+    if dark_custom:
+        helper = DARK_HELPER_LATERAL if lateral_only else DARK_HELPER_360
+        source = source.replace('static half4 glassRimComposite(', helper + 'static half4 glassRimComposite(', 1)
         gain_lit = f'{shade_gain:.2f}f' if abs(shade_gain - round(shade_gain, 2)) < 1e-6 else f'{shade_gain:.6f}f'
         shade_stmt = (
             '    float shadeAlpha = ngOracleShade(frameD, n.x, n.y, params.glassHighlight.w < 0.5);\n'
             f'    color *= 1.0 - clamp(shadeAlpha * {gain_lit}, 0.0f, 1.0f);\n'
             '    float s = -frameD;'
         )
-    else:
-        # Negative control: unboosted 1.0x lateral contour + 0.06f ring shadow.
-        assert source.count('params.glassShadow.x * clamp(ring, 0.0, 1.0)') == 1
-        source = source.replace(
-            'params.glassShadow.x * clamp(ring, 0.0, 1.0)',
-            '(params.glassShadow.x / (1.8f * 0.8f)) * clamp(ring, 0.0, 1.0)',
-            1,
-        )
-        shade_stmt = (
-            '    float shadeAlpha = ngOracleShade(frameD, n.x, n.y, params.glassHighlight.w < 0.5);\n'
-            '    color *= 1.0 - clamp(shadeAlpha, 0.0f, 1.0f);\n'
-            '    float s = -frameD;'
-        )
-    source = source.replace('    float s = -frameD;', shade_stmt, 1)
+        source = source.replace('    float s = -frameD;', shade_stmt, 1)
     if glow_mix < 0.9999:
         glow_lit = f'{glow_mix:.2f}f'
         reduced_glow = (

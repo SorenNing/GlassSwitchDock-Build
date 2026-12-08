@@ -227,6 +227,28 @@ static UIView *NGDockBackground(UIView *dock) {
         } @catch (__unused NSException *exception) {
             _backdropConfigured = NO;
         }
+        if (_backdropConfigured) {
+            static NSString *const kFalseKeys[] = {
+                @"usesGlobalGroupNamespace",
+                @"zoomEnabled",
+                @"allowsInPlaceFiltering",
+                @"reducesCaptureBitDepth",
+            };
+            for (NSUInteger i = 0; i < 4; ++i) {
+                @try {
+                    [layer setValue:@NO forKey:kFalseKeys[i]];
+                } @catch (__unused NSException *exception) {
+                }
+            }
+            @try {
+                [layer setValue:@(0.0) forKey:@"marginWidth"];
+            } @catch (__unused NSException *exception) {
+            }
+            @try {
+                [layer setValue:@(0.0) forKey:@"zoom"];
+            } @catch (__unused NSException *exception) {
+            }
+        }
     }
     static SEL kIsEnabledSel = NULL;
     static SEL kSetEnabledSel = NULL;
@@ -293,11 +315,13 @@ static UIView *NGDockBackground(UIView *dock) {
     }
     Class filterClass = NGFilterClass();
     if (!filterClass) return NO;
+    static SEL kFilterWithTypeSel = NULL;
+    static dispatch_once_t selOnce;
+    dispatch_once(&selOnce, ^{ kFilterWithTypeSel = NSSelectorFromString(@"filterWithType:"); });
     id filter = nil;
     @try {
-        SEL sel = NSSelectorFromString(@"filterWithType:");
-        if ([filterClass respondsToSelector:sel]) {
-            filter = ((id(*)(id, SEL, id))objc_msgSend)(filterClass, sel, filterType);
+        if ([filterClass respondsToSelector:kFilterWithTypeSel]) {
+            filter = ((id(*)(id, SEL, id))objc_msgSend)(filterClass, kFilterWithTypeSel, filterType);
         }
         if (filter && useProbeRadius) {
             [filter setValue:@(0.01) forKey:@"inputRadius"];
@@ -372,6 +396,16 @@ static UIView *NGDockBackground(UIView *dock) {
 @property(nonatomic) CGRect shadowRect;
 @property(nonatomic) CGFloat shadowCorner;
 @property(nonatomic) BOOL shadowApplied;
+@property(nonatomic) CGRect cachedBgBounds;
+@property(nonatomic) CGPoint cachedBgCenter;
+@property(nonatomic) CGFloat cachedBgLayerRadius;
+@property(nonatomic) CGFloat cachedDockLayerRadius;
+@property(nonatomic, weak) CALayer *cachedChildRadiusLayer;
+@property(nonatomic) CGFloat cachedChildLayerRadius;
+@property(nonatomic, weak) UIView *cachedBgSuperview;
+@property(nonatomic, weak) UIScreen *cachedScreen;
+@property(nonatomic) uint64_t cachedReadyState;
+@property(nonatomic) BOOL cachedRefreshVariant;
 @end
 @implementation NGDockBinding
 @end
@@ -421,7 +455,9 @@ static void NGDockUpdateShadow(NGDockBinding *binding, UIView *dock, UIView *bac
     UIView *hostView = (background.superview && !background.superview.clipsToBounds) ? background.superview : dock;
     CALayer *host = hostView.layer;
     if (!host) return;
-    CGRect rect = [background convertRect:background.bounds toView:hostView];
+    CGRect rect = (hostView == background.superview && CGAffineTransformIsIdentity(background.transform))
+        ? background.frame
+        : [background convertRect:background.bounds toView:hostView];
     if (CGRectIsEmpty(rect) || !isfinite(rect.origin.x) || !isfinite(rect.origin.y)) return;
     if (binding.shadowHost != host) {
         NGDockRestoreShadow(binding);
@@ -436,6 +472,14 @@ static void NGDockUpdateShadow(NGDockBinding *binding, UIView *dock, UIView *bac
         binding.shadowRect = CGRectNull;
         binding.shadowApplied = NO;
     }
+    float targetOpacity = NGDockTargetShadowOpacity(isDark, binding.backgroundAlpha);
+    BOOL needsPath = !CGRectEqualToRect(binding.shadowRect, rect) ||
+                     fabs(binding.shadowCorner - radius) > 1e-3 ||
+                     !host.shadowPath;
+    if (!needsPath && binding.shadowApplied &&
+        fabsf(host.shadowOpacity - targetOpacity) <= 1e-4f) {
+        return;
+    }
     static CGColorRef blackColor = NULL;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -444,10 +488,6 @@ static void NGDockUpdateShadow(NGDockBinding *binding, UIView *dock, UIView *bac
         blackColor = CGColorCreate(space, components);
         CGColorSpaceRelease(space);
     });
-    float targetOpacity = NGDockTargetShadowOpacity(isDark, binding.backgroundAlpha);
-    BOOL needsPath = !CGRectEqualToRect(binding.shadowRect, rect) ||
-                     fabs(binding.shadowCorner - radius) > 1e-3 ||
-                     !host.shadowPath;
     BOOL needsProps = !binding.shadowApplied ||
                       fabsf(host.shadowOpacity - targetOpacity) > 1e-4f ||
                       fabs(host.shadowRadius - 8.0) > 1e-3 ||
@@ -501,7 +541,9 @@ static void NGDockRestore(NGDockBinding *binding) {
             binding.background.alpha = restoreAlpha;
         }
         if (dock) {
-            SEL setBgAlpha = NSSelectorFromString(@"setBackgroundAlpha:");
+            static SEL setBgAlpha = NULL;
+            static dispatch_once_t selOnce;
+            dispatch_once(&selOnce, ^{ setBgAlpha = NSSelectorFromString(@"setBackgroundAlpha:"); });
             if ([dock respondsToSelector:setBgAlpha]) {
                 NSMethodSignature *sig = [dock methodSignatureForSelector:setBgAlpha];
                 if (sig.numberOfArguments == 3 &&
@@ -623,9 +665,11 @@ BOOL NGDockHandleBackgroundAlpha(UIView *dock, CGFloat alpha) {
         binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
     }
     if (!binding || !binding.active) return NO;
-    NGDockWillChangeAppearance(dock, nil);
+    if (binding.observedStyle != dock.traitCollection.userInterfaceStyle) {
+        NGDockWillChangeAppearance(dock, nil);
+    }
     binding.pendingBackgroundAlpha = clamped;
-    BOOL presented = NGDockIsPresented(dock);
+    BOOL presented = (binding.appearance.until > 0.0) ? NGDockIsPresented(dock) : NO;
     if (NGDockAppearanceHolds(binding.appearance, CACurrentMediaTime(), presented, clamped)) {
         // The plugin already owns the material: do not mirror Apple's outgoing material fade.
         clamped = binding.appearance.alpha;
@@ -690,6 +734,7 @@ void NGRefreshDock(UIView *dock) {
             oldBackground.alpha = oldAlpha;
             binding.background = background;
             binding.origBackgroundHidden = background.hidden;
+            binding.cachedReadyState = UINT64_MAX;
             background.hidden = YES;
             background.alpha = 0.0;
             [CATransaction commit];
@@ -704,7 +749,10 @@ void NGRefreshDock(UIView *dock) {
         binding.isFloating = [NSStringFromClass(dock.class) containsString:@"Floating"];
         binding.observedStyle = dock.traitCollection.userInterfaceStyle;
         binding.filterIsDark = binding.observedStyle == UIUserInterfaceStyleDark;
-        CGRect frame = [background convertRect:background.bounds toView:background.superview];
+        binding.cachedReadyState = UINT64_MAX;
+        CGRect frame = CGAffineTransformIsIdentity(background.transform)
+            ? background.frame
+            : [background convertRect:background.bounds toView:background.superview];
         binding.backdropView = [[NGDockBackdropView alloc] initWithFrame:frame];
         binding.backdropView.alpha = 0.0;
         binding.backdropView.hidden = YES;
@@ -718,20 +766,60 @@ void NGRefreshDock(UIView *dock) {
         binding.backgroundAlpha = fmin(fmax(background.alpha, 0.0), 1.0);
     }
 
-    CGRect frame = [background convertRect:background.bounds toView:background.superview];
+    UIView *bgSuperview = background.superview;
+    UIScreen *screen = dock.window.screen ?: UIScreen.mainScreen;
+    BOOL isDark = (dock.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    CGFloat bgLayerRadius = background.layer.cornerRadius;
+    CGFloat dockLayerRadius = dock.layer.cornerRadius;
+    if (binding.active &&
+        binding.lastPackedState != 0ULL &&
+        binding.cachedReadyState == readyState &&
+        binding.cachedRefreshVariant == gNGRefreshVariant &&
+        binding.cachedBgSuperview == bgSuperview &&
+        binding.backdropView.superview == bgSuperview &&
+        binding.cachedScreen == screen &&
+        NGDockUnpackGeometryState(binding.lastPackedState).isDark == isDark &&
+        CGRectEqualToRect(background.bounds, binding.cachedBgBounds) &&
+        CGPointEqualToPoint(background.center, binding.cachedBgCenter) &&
+        CGAffineTransformIsIdentity(background.transform) &&
+        fabs(bgLayerRadius - binding.cachedBgLayerRadius) <= 1e-3 &&
+        fabs(dockLayerRadius - binding.cachedDockLayerRadius) <= 1e-3 &&
+        (!binding.cachedChildRadiusLayer ||
+         fabs(binding.cachedChildRadiusLayer.cornerRadius - binding.cachedChildLayerRadius) <= 1e-3) &&
+        background.hidden &&
+        fabs(background.alpha) <= 1e-4 &&
+        !binding.backdropView.hidden &&
+        fabs(binding.backdropView.alpha - binding.backgroundAlpha) <= 1e-4 &&
+        binding.backdropView.filterAttached &&
+        [binding.backdropView hasIntactFilterForType:binding.backdropView.appliedFilterType] &&
+        binding.shadowApplied &&
+        binding.shadowHost &&
+        fabsf(binding.shadowHost.shadowOpacity - NGDockTargetShadowOpacity(isDark, binding.backgroundAlpha)) <= 1e-4f) {
+        return;
+    }
+
+    CGRect frame = CGAffineTransformIsIdentity(background.transform)
+        ? background.frame
+        : [background convertRect:background.bounds toView:bgSuperview];
     CGFloat w = CGRectGetWidth(background.bounds);
     CGFloat h = CGRectGetHeight(background.bounds);
     CGFloat shortSide = MIN(w, h);
-    CGFloat radius = background.layer.cornerRadius;
+    CGFloat radius = bgLayerRadius;
+    CALayer *childRadiusLayer = nil;
     if (radius <= 0.0) {
-        for (UIView *child in background.subviews) radius = MAX(radius, child.layer.cornerRadius);
+        for (UIView *child in background.subviews) {
+            CGFloat cr = child.layer.cornerRadius;
+            if (cr > radius) {
+                radius = cr;
+                childRadiusLayer = child.layer;
+            }
+        }
     }
-    if (radius <= 0.0) radius = dock.layer.cornerRadius;
+    if (radius <= 0.0) radius = dockLayerRadius;
     if (radius <= 0.0) radius = shortSide * 0.5;
     radius = MIN(MAX(radius, 0.01), shortSide * 0.5);
     BOOL continuousCapsule = (radius >= shortSide * 0.5 - 0.5);
-    BOOL isDark = (dock.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    CGFloat screenScale = dock.window.screen.scale > 0.0 ? dock.window.screen.scale : UIScreen.mainScreen.scale;
+    CGFloat screenScale = screen.scale > 0.0 ? screen.scale : UIScreen.mainScreen.scale;
 
     uint64_t packed = NGDockPackGeometryState((float)w, (float)h, (float)radius,
                                               (float)screenScale, isDark, continuousCapsule);
@@ -772,6 +860,17 @@ void NGRefreshDock(UIView *dock) {
                                                     force:NO];
     NGDockApplyVisibility(binding, attached);
     NGDockUpdateShadow(binding, dock, background, radius, isDark);
+
+    binding.cachedBgBounds = background.bounds;
+    binding.cachedBgCenter = background.center;
+    binding.cachedBgLayerRadius = bgLayerRadius;
+    binding.cachedDockLayerRadius = dockLayerRadius;
+    binding.cachedChildRadiusLayer = childRadiusLayer;
+    binding.cachedChildLayerRadius = childRadiusLayer ? childRadiusLayer.cornerRadius : 0.0;
+    binding.cachedBgSuperview = bgSuperview;
+    binding.cachedScreen = screen;
+    binding.cachedReadyState = readyState;
+    binding.cachedRefreshVariant = gNGRefreshVariant;
 }
 
 void NGRefreshDocks(void) {

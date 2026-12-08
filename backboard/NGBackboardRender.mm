@@ -3,6 +3,7 @@
 #import "NGDockIPC.h"
 #import "NGDockAppearance.h"
 #import <os/lock.h>
+#include <atomic>
 #include <notify.h>
 #include <string.h>
 
@@ -11,10 +12,9 @@ namespace {
 static NGBackboardRenderBindings gBindings{};
 static bool gConfigured = false;
 static os_unfair_lock gNotifyLock = OS_UNFAIR_LOCK_INIT;
-static int gStateTokens[2] = {-1, -1};
-static bool gStateRegistered[2] = {false, false};
-static bool gHasCachedGeometry[2] = {false, false};
-static NGDockGeometryState gCachedGeometry[2] = {};
+static std::atomic<int> gStateTokens[2]{{-1}, {-1}};
+static std::atomic<bool> gHasPackedGeometry[2]{{false}, {false}};
+static std::atomic<uint64_t> gPackedGeometry[2]{{0}, {0}};
 
 struct RenderCall {
     void *self;
@@ -39,11 +39,10 @@ static T ReadField(const void *base, ptrdiff_t offset) {
     return value;
 }
 
-static id ReadObjCField(const void *base, ptrdiff_t offset) {
-    if (!base || offset < 0) return nil;
+static inline void *ReadObjCPtr(const void *base, ptrdiff_t offset) {
+    if (!base || offset < 0) return nullptr;
     uintptr_t raw = ReadField<uintptr_t>(base, offset);
-    if (raw < 0x10000u) return nil;
-    return (__bridge id)(void *)raw;
+    return (raw < 0x10000u) ? nullptr : (void *)raw;
 }
 
 static bool DimensionMatches(NSUInteger source, NSUInteger destination) {
@@ -56,39 +55,34 @@ static bool DimensionMatches(NSUInteger source, NSUInteger destination) {
 static NGDockGeometryState ReadDockGeometry(bool isFloating) {
     NGDockGeometryState empty = {0.0f, 0.0f, 0.0f, 3.0f, false, false, false};
     int slot = isFloating ? 1 : 0;
-    static const char *const kSlotNames[2] = { NG_DOCK_STATE_SLOT_DOCK, NG_DOCK_STATE_SLOT_FLOATING };
-    os_unfair_lock_lock(&gNotifyLock);
-    if (!gStateRegistered[slot]) {
-        int token = -1;
-        if (notify_register_check(kSlotNames[slot], &token) == NOTIFY_STATUS_OK) {
-            gStateTokens[slot] = token;
-            gStateRegistered[slot] = true;
-            gHasCachedGeometry[slot] = false;
+    int token = gStateTokens[slot].load(std::memory_order_acquire);
+    if (__builtin_expect(token < 0, 0)) {
+        static const char *const kSlotNames[2] = { NG_DOCK_STATE_SLOT_DOCK, NG_DOCK_STATE_SLOT_FLOATING };
+        os_unfair_lock_lock(&gNotifyLock);
+        token = gStateTokens[slot].load(std::memory_order_relaxed);
+        if (token < 0) {
+            int registered = -1;
+            if (notify_register_check(kSlotNames[slot], &registered) == NOTIFY_STATUS_OK && registered >= 0) {
+                gHasPackedGeometry[slot].store(false, std::memory_order_relaxed);
+                gStateTokens[slot].store(registered, std::memory_order_release);
+                token = registered;
+            }
         }
-    }
-    int token = gStateRegistered[slot] ? gStateTokens[slot] : -1;
-    if (token < 0) {
         os_unfair_lock_unlock(&gNotifyLock);
-        return empty;
     }
+    if (token < 0) return empty;
     int changed = 0;
-    if (gHasCachedGeometry[slot] &&
+    if (gHasPackedGeometry[slot].load(std::memory_order_acquire) &&
         notify_check(token, &changed) == NOTIFY_STATUS_OK &&
         changed == 0) {
-        NGDockGeometryState cached = gCachedGeometry[slot];
-        os_unfair_lock_unlock(&gNotifyLock);
-        return cached;
+        return NGDockUnpackGeometryState(gPackedGeometry[slot].load(std::memory_order_relaxed));
     }
-    os_unfair_lock_unlock(&gNotifyLock);
 
     uint64_t packed = 0;
     if (notify_get_state(token, &packed) != NOTIFY_STATUS_OK) return empty;
-    NGDockGeometryState decoded = NGDockUnpackGeometryState(packed);
-    os_unfair_lock_lock(&gNotifyLock);
-    gCachedGeometry[slot] = decoded;
-    gHasCachedGeometry[slot] = true;
-    os_unfair_lock_unlock(&gNotifyLock);
-    return decoded;
+    gPackedGeometry[slot].store(packed, std::memory_order_relaxed);
+    gHasPackedGeometry[slot].store(true, std::memory_order_release);
+    return NGDockUnpackGeometryState(packed);
 }
 
 static void RunStockPass(const RenderCall &a) {
@@ -113,16 +107,16 @@ static void ExecuteRender(const RenderCall &a) {
         return;
     }
 
-    id<MTLCommandBuffer> initialCommand = ReadObjCField(a.context, layout.commandBufferOffset);
-    id<MTLTexture> source = ReadObjCField(a.surface, layout.sourceTextureOffset);
-    if (!initialCommand || !source) {
+    uint32_t atom = a.filter ? ReadField<uint32_t>(a.filter, layout.filterAtomOffset) : 0;
+    NGBackboardRoute route{};
+    if (!gBindings.lookupRoute || !gBindings.lookupRoute(atom, &route)) {
         RunStockPass(a);
         return;
     }
 
-    uint32_t atom = a.filter ? ReadField<uint32_t>(a.filter, layout.filterAtomOffset) : 0;
-    NGBackboardRoute route{};
-    if (!gBindings.lookupRoute || !gBindings.lookupRoute(atom, &route)) {
+    void *initialCmdPtr = ReadObjCPtr(a.context, layout.commandBufferOffset);
+    void *sourcePtr = ReadObjCPtr(a.surface, layout.sourceTextureOffset);
+    if (!initialCmdPtr || !sourcePtr) {
         RunStockPass(a);
         return;
     }
@@ -132,8 +126,9 @@ static void ExecuteRender(const RenderCall &a) {
 
     void *destSurface = ReadField<void *>(a.context, layout.contextDestinationOffset);
     if ((uintptr_t)destSurface < 0x10000u) return;
-    id<MTLTexture> destination = ReadObjCField(destSurface, layout.destinationTextureOffset);
-    id<MTLCommandBuffer> command = ReadObjCField(a.context, layout.commandBufferOffset);
+    __unsafe_unretained id<MTLTexture> destination = (__bridge id<MTLTexture>)ReadObjCPtr(destSurface, layout.destinationTextureOffset);
+    __unsafe_unretained id<MTLTexture> source = (__bridge id<MTLTexture>)sourcePtr;
+    __unsafe_unretained id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)ReadObjCPtr(a.context, layout.commandBufferOffset);
     id<MTLDevice> device = source.device;
     if (!destination || !command || !device) return;
     if (destination.device != device) return;
@@ -143,7 +138,7 @@ static void ExecuteRender(const RenderCall &a) {
     if (!gBindings.stopEncoders) return;
 
     gBindings.stopEncoders(a.context);
-    command = ReadObjCField(a.context, layout.commandBufferOffset);
+    command = (__bridge id<MTLCommandBuffer>)ReadObjCPtr(a.context, layout.commandBufferOffset);
     if (!command) return;
 
     NGDockGeometryState geometry = ReadDockGeometry(route.isFloating);
@@ -198,10 +193,10 @@ void NGBackboardRenderShutdown(void) {
     gConfigured = false;
     os_unfair_lock_lock(&gNotifyLock);
     for (int i = 0; i < 2; ++i) {
-        if (gStateRegistered[i] && gStateTokens[i] >= 0) notify_cancel(gStateTokens[i]);
-        gStateRegistered[i] = false;
-        gStateTokens[i] = -1;
-        gHasCachedGeometry[i] = false;
+        int token = gStateTokens[i].exchange(-1, std::memory_order_acq_rel);
+        if (token >= 0) notify_cancel(token);
+        gHasPackedGeometry[i].store(false, std::memory_order_release);
+        gPackedGeometry[i].store(0, std::memory_order_relaxed);
     }
     os_unfair_lock_unlock(&gNotifyLock);
     NGTheseusRendererShutdown();

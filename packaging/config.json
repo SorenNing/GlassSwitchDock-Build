@@ -1,7 +1,7 @@
 {
   "name": "dock27",
   "package": "com.ning.glassswitchdock",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "author": "Ning",
   "repository": "https://github.com/SorenNing/GlassSwitchDock-Build",
   "deployment": "15.0",

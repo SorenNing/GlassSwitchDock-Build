@@ -18,6 +18,7 @@ struct ScopedUnfairLock {
 
 struct PipelineSet {
     id<MTLRenderPipelineState> composite;
+    id<MTLRenderPipelineState> compositeOpaque;
 };
 
 struct RenderUniformSet {
@@ -32,6 +33,14 @@ static RenderUniformSet BuildRenderUniformSet(const NGRenderUniformKey &key) {
 }
 
 static NGExactCache<NGRenderUniformKey, RenderUniformSet, 4> gUniformCache;
+struct UniformBufferEntry {
+    NGRenderUniformKey key{};
+    id<MTLBuffer> buffer = nil;
+    uint64_t used = 0;
+    bool valid = false;
+};
+static UniformBufferEntry gUniformBuffers[4]{};
+static uint64_t gUniformBufferSeq = 0;
 static PipelineSet gLastPipelines{};
 static id<MTLLibrary> gPipelineLibrary = nil;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
@@ -44,6 +53,7 @@ static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
 static MTLRenderPassDescriptor *gReusablePassDesc = nil;
+static MTLRenderPassDescriptor *gReusableOpaquePassDesc = nil;
 static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
 
 static constexpr float kTintSpectrum = 0.5f;
@@ -51,6 +61,15 @@ static constexpr float kBlurSoftnessPt = 0.33f;
 static constexpr float kClearFullBlurSigmaPt = 1.31f;
 static constexpr float kClearDetailShare = 0.5f;
 static constexpr float kClearCoarseShare = 1.0f;
+
+static void ClearUniformBuffersLocked(void) {
+    for (auto &e : gUniformBuffers) {
+        e.buffer = nil;
+        e.used = 0;
+        e.valid = false;
+    }
+    gUniformBufferSeq = 0;
+}
 
 static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     if (gDevice == device) return;
@@ -61,11 +80,39 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
     gReusablePassDesc = nil;
+    gReusableOpaquePassDesc = nil;
     gPipelinesByFormat = [NSMutableDictionary dictionary];
     gUniformCache.clear();
+    ClearUniformBuffersLocked();
     gLastPipelines = {};
     gPipelineLibrary = nil;
     gLastDestFormat = MTLPixelFormatInvalid;
+}
+
+static id<MTLBuffer> EnsureUniformBufferLocked(id<MTLDevice> device,
+                                               const NGRenderUniformKey &key,
+                                               NGTheseusGlassParams *outFallback) {
+    UniformBufferEntry *victim = &gUniformBuffers[0];
+    for (auto &e : gUniformBuffers) {
+        if (e.valid && e.key == key && e.buffer) {
+            e.used = ++gUniformBufferSeq;
+            return e.buffer;
+        }
+        if (!e.valid || (victim->valid && e.used < victim->used)) victim = &e;
+    }
+    const RenderUniformSet &uniforms = gUniformCache.get(key, BuildRenderUniformSet);
+    id<MTLBuffer> buf = [device newBufferWithBytes:&uniforms.glass
+                                           length:sizeof(uniforms.glass)
+                                          options:MTLResourceStorageModeShared];
+    if (buf) {
+        victim->key = key;
+        victim->buffer = buf;
+        victim->used = ++gUniformBufferSeq;
+        victim->valid = true;
+        return buf;
+    }
+    if (outFallback) *outFallback = uniforms.glass;
+    return nil;
 }
 
 static id<MTLLibrary> EnsureLibraryLocked(id<MTLDevice> device, id<MTLLibrary> explicitLibrary) {
@@ -143,16 +190,32 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
     }
     if (!gPipelinesByFormat) gPipelinesByFormat = [NSMutableDictionary dictionary];
 
-    auto getComposite = [&](MTLPixelFormat fmt) -> id<MTLRenderPipelineState> {
+    auto getPipelines = [&](MTLPixelFormat fmt, PipelineSet *outPipes) -> bool {
         NSNumber *key = @((uint64_t)fmt | (2ULL << 32));
         NSArray *cached = gPipelinesByFormat[key];
-        if (cached.count == 1) return cached[0];
+        if (cached.count >= 1) {
+            outPipes->composite = cached[0];
+            outPipes->compositeOpaque = (cached.count >= 2) ? cached[1] : nil;
+            return true;
+        }
         id<MTLFunction> vtx = [library newFunctionWithName:@"vertexPassthrough"];
-        id<MTLFunction> frag = [library newFunctionWithName:@"glassRenderFragment"];
-        if (!vtx || !frag) return nil;
+        if (!vtx) return false;
+
+        const bool kYes = true;
+        const bool kNo = false;
+        MTLFunctionConstantValues *cvBlend = [MTLFunctionConstantValues new];
+        [cvBlend setConstantValue:&kYes type:MTLDataTypeBool atIndex:0];
+        [cvBlend setConstantValue:&kNo type:MTLDataTypeBool atIndex:1];
+        NSError *err = nil;
+        id<MTLFunction> fragBlend = [library newFunctionWithName:@"glassRenderFragment"
+                                                  constantValues:cvBlend
+                                                           error:&err];
+        if (!fragBlend) fragBlend = [library newFunctionWithName:@"glassRenderFragment"];
+        if (!fragBlend) return false;
+
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = vtx;
-        d.fragmentFunction = frag;
+        d.fragmentFunction = fragBlend;
         MTLRenderPipelineColorAttachmentDescriptor *att = d.colorAttachments[0];
         att.pixelFormat = fmt;
         att.blendingEnabled = YES;
@@ -162,16 +225,36 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
         att.sourceAlphaBlendFactor = MTLBlendFactorOne;
         att.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         att.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
-        NSError *err = nil;
-        id<MTLRenderPipelineState> ps = [device newRenderPipelineStateWithDescriptor:d error:&err];
-        if (!ps) return nil;
-        gPipelinesByFormat[key] = @[ps];
-        return ps;
+        err = nil;
+        id<MTLRenderPipelineState> psBlend = [device newRenderPipelineStateWithDescriptor:d error:&err];
+        if (!psBlend) return false;
+
+        id<MTLRenderPipelineState> psOpaque = nil;
+        MTLFunctionConstantValues *cvOpaque = [MTLFunctionConstantValues new];
+        [cvOpaque setConstantValue:&kYes type:MTLDataTypeBool atIndex:0];
+        [cvOpaque setConstantValue:&kYes type:MTLDataTypeBool atIndex:1];
+        err = nil;
+        id<MTLFunction> fragOpaque = [library newFunctionWithName:@"glassRenderFragment"
+                                                   constantValues:cvOpaque
+                                                            error:&err];
+        if (fragOpaque) {
+            MTLRenderPipelineDescriptor *doq = [MTLRenderPipelineDescriptor new];
+            doq.vertexFunction = vtx;
+            doq.fragmentFunction = fragOpaque;
+            MTLRenderPipelineColorAttachmentDescriptor *attOq = doq.colorAttachments[0];
+            attOq.pixelFormat = fmt;
+            attOq.blendingEnabled = NO;
+            err = nil;
+            psOpaque = [device newRenderPipelineStateWithDescriptor:doq error:&err];
+        }
+
+        gPipelinesByFormat[key] = psOpaque ? @[psBlend, psOpaque] : @[psBlend];
+        outPipes->composite = psBlend;
+        outPipes->compositeOpaque = psOpaque;
+        return true;
     };
 
-    id<MTLRenderPipelineState> comp = getComposite(destFormat);
-    if (!comp) return false;
-    outSet->composite = comp;
+    if (!getPipelines(destFormat, outSet)) return false;
     gLastPipelines = *outSet;
     gLastDestFormat = destFormat;
     return true;
@@ -338,16 +421,11 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->glassHighlight.z *= 1.6f;
     outParams->glassShadow.z *= 1.6f;
     outParams->glassShadow.w *= 1.6f;
-    // 0.1.29: scale displacement amplitudes, NOT falloff heights, edge width,
-    // IOR or chromaticSpread (also used by highlight tint/split in the vendor shader).
+    // 0.1.29 (-25% refraction) + 0.1.30 (-20% shadow) + 0.1.32 (original side band + 0.48x glow):
+    // inner ring shadow at 0.06 * 1.8 * 0.8 = 0.0864; outer drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
     outParams->mergeParams.w *= 0.75f;
     outParams->chainInner.x *= 0.75f;
     outParams->glassOuter.x *= 0.75f;
-    // 029 Option B + 0.1.30 (-20% shadow) + 0.1.31 (lateral-only 1.08x dark edge, 0.48x glow):
-    // inner ring shadow at 0.06 * 1.8 * 0.8 = 0.0864; outer drop shadow is cast by the unclipped native host CALayer in NGDock.mm (glassShadow.y stays 0).
-    // Lateral-only dark edge (-40% vs 0.1.30) and edge glow (-20% vs 0.1.30) are applied in the derived Metal shader.
-    outParams->lensContour *= 1.8f;
-    outParams->lensFall.z *= 1.8f;
     outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
 }
 
@@ -385,16 +463,22 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     }
 
     // One full-resolution composite. No blur specs, weights, downsampling or scratch textures.
+    double originX = dstW > srcW ? (double)(dstW - srcW) * 0.5 : 0.0;
+    double originY = dstH > srcH ? (double)(dstH - srcH) * 0.5 : 0.0;
+    bool exactDestMatch = (originX == 0.0 && originY == 0.0 &&
+                           dstW == (NSUInteger)vpW && dstH == (NSUInteger)vpH);
     const NGRenderUniformKey uniformKey{vpW, vpH, radiusPt, pixelsPerPoint,
                                         0.0f, isDark, continuousCapsule};
-    RenderUniformSet uniforms{};
+    NGTheseusGlassParams fallbackParams{};
     MTLPixelFormat destFormat = destinationTexture.pixelFormat;
 
     PipelineSet pipes{};
     id<MTLBuffer> quadBuffer = nil;
     id<MTLBuffer> zeroMergeBuffer = nil;
+    id<MTLBuffer> uniformBuffer = nil;
     id<MTLTexture> clearTex = nil;
     MTLRenderPassDescriptor *finalPass = nil;
+    bool useOpaquePass = false;
 
     {
         ScopedUnfairLock guard(&gRenderLock);
@@ -407,17 +491,20 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
         if (!quadBuffer || !zeroMergeBuffer || !clearTex) return NO;
 
         if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
-        uniforms = gUniformCache.get(uniformKey, BuildRenderUniformSet);
-        finalPass = gReusablePassDesc;
-        gReusablePassDesc = nil;
+        uniformBuffer = EnsureUniformBufferLocked(device, uniformKey, &fallbackParams);
+        useOpaquePass = exactDestMatch && (pipes.compositeOpaque != nil);
+        if (useOpaquePass) {
+            finalPass = gReusableOpaquePassDesc;
+            gReusableOpaquePassDesc = nil;
+        } else {
+            finalPass = gReusablePassDesc;
+            gReusablePassDesc = nil;
+        }
     }
-
-    // Original glass optics with Option B dark-edge/shadow and zero background blur.
-    const NGTheseusGlassParams &params = uniforms.glass;
 
     if (!finalPass) {
         finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        finalPass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        finalPass.colorAttachments[0].loadAction = useOpaquePass ? MTLLoadActionDontCare : MTLLoadActionClear;
         finalPass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
         finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
     }
@@ -427,22 +514,28 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     finalPass.colorAttachments[0].texture = nil;
     {
         ScopedUnfairLock guard(&gRenderLock);
-        if (gDevice == device && !gReusablePassDesc) {
-            gReusablePassDesc = finalPass;
+        if (gDevice == device) {
+            if (useOpaquePass && !gReusableOpaquePassDesc) {
+                gReusableOpaquePassDesc = finalPass;
+            } else if (!useOpaquePass && !gReusablePassDesc) {
+                gReusablePassDesc = finalPass;
+            }
         }
     }
     if (!enc) return NO;
 
-    double originX = dstW > srcW ? (double)(dstW - srcW) * 0.5 : 0.0;
-    double originY = dstH > srcH ? (double)(dstH - srcH) * 0.5 : 0.0;
     MTLViewport viewport = { originX, originY, (double)vpW, (double)vpH, 0.0, 1.0 };
     [enc setViewport:viewport];
 
-    [enc setRenderPipelineState:pipes.composite];
+    [enc setRenderPipelineState:useOpaquePass ? pipes.compositeOpaque : pipes.composite];
     [enc setVertexBuffer:quadBuffer offset:0 atIndex:0];
     id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };
     [enc setFragmentTextures:textures withRange:NSMakeRange(0, 5)];
-    [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
+    if (uniformBuffer) {
+        [enc setFragmentBuffer:uniformBuffer offset:0 atIndex:0];
+    } else {
+        [enc setFragmentBytes:&fallbackParams length:sizeof(fallbackParams) atIndex:0];
+    }
     [enc setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     [enc endEncoding];
@@ -458,8 +551,10 @@ void NGTheseusRendererShutdown(void) {
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
     gReusablePassDesc = nil;
+    gReusableOpaquePassDesc = nil;
     gPipelinesByFormat = nil;
     gUniformCache.clear();
+    ClearUniformBuffersLocked();
     gLastPipelines = {};
     gPipelineLibrary = nil;
     gLastDestFormat = MTLPixelFormatInvalid;

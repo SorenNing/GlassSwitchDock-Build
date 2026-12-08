@@ -137,7 +137,11 @@ static void NGResolveHookBackend(void) {
     }
 }
 
+static BOOL gAllDockHooksInstalled = NO;
+static BOOL gFoundDockInWindowScan = NO;
+
 static void NGInstallDockHooks(void) {
+    if (gAllDockHooksInstalled) return;
     NGResolveHookBackend();
     Class dock = NSClassFromString(@"SBDockView");
     NGInstallMethod(dock, @selector(layoutSubviews), (IMP)NGDockLayout, (IMP *)&gDockLayout);
@@ -155,6 +159,9 @@ static void NGInstallDockHooks(void) {
     NGInstallCGFloatSetter(floating, NSSelectorFromString(@"setBackgroundAlpha:"), (IMP)NGFloatingSetBackgroundAlpha, (IMP *)&gFloatingSetBackgroundAlpha);
     NGInstallCGFloatGetter(floating, NSSelectorFromString(@"backgroundAlpha"), (IMP)NGFloatingGetBackgroundAlpha, (IMP *)&gFloatingBackgroundAlpha);
     NGInstallMethod(floating, NSSelectorFromString(@"setBackgroundView:"), (IMP)NGFloatingSetBackgroundView, (IMP *)&gFloatingSetBackgroundView);
+    if ((dock || floating) && (!dock || gDockLayout) && (!floating || gFloatingLayout)) {
+        gAllDockHooksInstalled = YES;
+    }
 }
 
 static void NGPrefsChangedCallback(CFNotificationCenterRef center, void *observer,
@@ -178,21 +185,23 @@ static void NGLockStateCallback(CFNotificationCenterRef center, void *observer,
 }
 
 #ifndef NG_TESTING
-static void NGFindExistingDocks(UIView *view, NSUInteger *budget, Class dockCls, Class floatingCls) {
+static void NGFindExistingDocks(UIView *view, NSUInteger *budget, Class dockCls, Class floatingCls, BOOL *foundAny) {
     if (!view || !*budget) return;
     (*budget)--;
     if ((dockCls && [view isKindOfClass:dockCls]) ||
         (floatingCls && [view isKindOfClass:floatingCls])) {
+        if (foundAny) *foundAny = YES;
         NGRefreshDock(view);
     }
-    for (UIView *child in view.subviews) NGFindExistingDocks(child, budget, dockCls, floatingCls);
+    for (UIView *child in view.subviews) NGFindExistingDocks(child, budget, dockCls, floatingCls, foundAny);
 }
 
-static void NGScanAllWindows(void) {
+static BOOL NGScanAllWindows(void) {
     Class dockCls = NSClassFromString(@"SBDockView");
     Class floatingCls = NSClassFromString(@"SBFloatingDockPlatterView");
-    if (!dockCls && !floatingCls) return;
+    if (!dockCls && !floatingCls) return NO;
     NSUInteger budget = 2400;
+    BOOL foundAny = NO;
     NSMutableOrderedSet<UIWindow *> *windows = [NSMutableOrderedSet orderedSet];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if ([scene isKindOfClass:UIWindowScene.class]) {
@@ -201,8 +210,9 @@ static void NGScanAllWindows(void) {
     }
     [windows addObjectsFromArray:UIApplication.sharedApplication.windows];
     for (UIWindow *window in windows) {
-        NGFindExistingDocks(window, &budget, dockCls, floatingCls);
+        NGFindExistingDocks(window, &budget, dockCls, floatingCls, &foundAny);
     }
+    return foundAny;
 }
 
 __attribute__((constructor)) static void NGInitialize(void) {
@@ -236,8 +246,9 @@ __attribute__((constructor)) static void NGInitialize(void) {
             for (NSUInteger i = 0; i < 4; ++i) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kDelaysSec[i] * NSEC_PER_SEC),
                                dispatch_get_main_queue(), ^{
+                    if (i > 0 && gAllDockHooksInstalled && gFoundDockInWindowScan) return;
                     NGInstallDockHooks();
-                    NGScanAllWindows();
+                    if (NGScanAllWindows()) gFoundDockInWindowScan = YES;
                 });
             }
         });

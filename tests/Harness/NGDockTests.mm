@@ -407,21 +407,24 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     id<MTLCommandQueue> queue = [device newCommandQueue];
     NSURL *libURL = [NGBundleResources() URLForResource:@"no-blur" withExtension:@"metallib"];
     NSURL *referenceURL = [NGBundleResources() URLForResource:@"reference029" withExtension:@"metallib"];
-    NSURL *undimmedURL = [NGBundleResources() URLForResource:@"reference029-undimmed" withExtension:@"metallib"];
+    NSURL *noShadowURL = [NGBundleResources() URLForResource:@"reference029-noshadow" withExtension:@"metallib"];
     NSURL *fullGlowURL = [NGBundleResources() URLForResource:@"reference029-fullglow" withExtension:@"metallib"];
+    NSURL *prev031URL = [NGBundleResources() URLForResource:@"reference029-prev031" withExtension:@"metallib"];
     NSURL *prev030URL = [NGBundleResources() URLForResource:@"reference029-prev030" withExtension:@"metallib"];
     NSError *err = nil;
     id<MTLLibrary> library = libURL ? [device newLibraryWithURL:libURL error:&err] : nil;
     id<MTLLibrary> referenceLibrary = referenceURL ? [device newLibraryWithURL:referenceURL error:&err] : nil;
-    id<MTLLibrary> undimmedLibrary = undimmedURL ? [device newLibraryWithURL:undimmedURL error:&err] : nil;
+    id<MTLLibrary> noShadowLibrary = noShadowURL ? [device newLibraryWithURL:noShadowURL error:&err] : nil;
     id<MTLLibrary> fullGlowLibrary = fullGlowURL ? [device newLibraryWithURL:fullGlowURL error:&err] : nil;
+    id<MTLLibrary> prev031Library = prev031URL ? [device newLibraryWithURL:prev031URL error:&err] : nil;
     id<MTLLibrary> prev030Library = prev030URL ? [device newLibraryWithURL:prev030URL error:&err] : nil;
-    [r check:device && queue && library && referenceLibrary && undimmedLibrary && fullGlowLibrary && prev030Library name:@"backboard.gpu.library_ready"
+    [r check:device && queue && library && referenceLibrary && noShadowLibrary && fullGlowLibrary && prev031Library && prev030Library
+        name:@"backboard.gpu.library_ready"
         evidence:@{@"production": @"no-blur.metallib", @"oracle": @"reference029.metallib",
-                   @"negative": @"reference029-undimmed.metallib", @"glowNegative": @"reference029-fullglow.metallib",
-                   @"prev030Negative": @"reference029-prev030.metallib",
+                   @"noShadowNegative": @"reference029-noshadow.metallib", @"glowNegative": @"reference029-fullglow.metallib",
+                   @"prev031Negative": @"reference029-prev031.metallib", @"prev030Negative": @"reference029-prev030.metallib",
                    @"error": err.description ?: @"none"}];
-    if (!device || !queue || !library || !referenceLibrary || !undimmedLibrary || !fullGlowLibrary || !prev030Library) {
+    if (!device || !queue || !library || !referenceLibrary || !noShadowLibrary || !fullGlowLibrary || !prev031Library || !prev030Library) {
         completion();
         return;
     }
@@ -541,8 +544,9 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     // Both themes/shapes, scales, odd/padded sizes and high-frequency input.
     BOOL exact029 = YES;
     unsigned comparedScenes = 0;
-    uint64_t comparedBytes = 0, differentBytes = 0, darkDeltaBytes = 0, darkerPixels = 0;
+    uint64_t comparedBytes = 0, differentBytes = 0, noShadowDeltaBytes = 0, darkerFromNoShadow = 0;
     uint64_t glowDeltaBytes = 0, dimmerGlowPixels = 0, significantBrighterGlowPixels = 0;
+    uint64_t prev031DeltaBytes = 0;
     double maxBrighterJump255 = 0.0;
     NSDictionary *firstMismatch = nil;
     unsigned sharpScenes = 0;
@@ -557,8 +561,9 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             : NGMakeBackdropTexture(device, ew, eh, (i % 2) == 0);
         id<MTLTexture> current = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         id<MTLTexture> expectedOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
-        id<MTLTexture> undimmedOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
+        id<MTLTexture> noShadowOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         id<MTLTexture> fullGlowOutput = NGMakeDestinationTexture(device, ew + pad, eh + pad);
+        id<MTLTexture> prev031Output = NGMakeDestinationTexture(device, ew + pad, eh + pad);
         float scaleNow = (i % 3 == 0) ? 2.0f : 3.0f;
         BOOL capsule = (i % 3 == 1);
         NGDockGeometryState stateNow = {ew / scaleNow, eh / scaleNow,
@@ -566,17 +571,21 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         id<MTLCommandBuffer> comparison = [queue commandBuffer];
         BOOL expectedOK = NGReference029RenderToDestination(device, referenceLibrary, comparison, input, expectedOutput, &stateNow, (i & 1));
         BOOL currentOK = NGTheseusRenderToDestination(device, library, comparison, input, current, &stateNow, (i & 1));
-        BOOL undimmedOK = NGReference029RenderToDestination(device, undimmedLibrary, comparison, input, undimmedOutput, &stateNow, (i & 1));
+        BOOL noShadowOK = NGReference029RenderToDestination(device, noShadowLibrary, comparison, input, noShadowOutput, &stateNow, (i & 1));
         BOOL fullGlowOK = NGReference029RenderToDestination(device, fullGlowLibrary, comparison, input, fullGlowOutput, &stateNow, (i & 1));
+        BOOL prev031OK = NGReference029RenderToDestination(device, prev031Library, comparison, input, prev031Output, &stateNow, (i & 1));
         [comparison commit];
         [comparison waitUntilCompleted];
-        if (!expectedOK || !currentOK || !undimmedOK || !fullGlowOK || comparison.status != MTLCommandBufferStatusCompleted) { exact029 = NO; continue; }
+        if (!expectedOK || !currentOK || !noShadowOK || !fullGlowOK || !prev031OK ||
+            comparison.status != MTLCommandBufferStatusCompleted) { exact029 = NO; continue; }
         auto expectedPixels = NGReadTextureBGRA(expectedOutput);
         auto actualPixels = NGReadTextureBGRA(current);
-        auto undimmedPixels = NGReadTextureBGRA(undimmedOutput);
+        auto noShadowPixels = NGReadTextureBGRA(noShadowOutput);
         auto fullGlowPixels = NGReadTextureBGRA(fullGlowOutput);
+        auto prev031Pixels = NGReadTextureBGRA(prev031Output);
         if (expectedPixels.empty() || expectedPixels.size() != actualPixels.size() ||
-            undimmedPixels.size() != actualPixels.size() || fullGlowPixels.size() != actualPixels.size()) { exact029 = NO; continue; }
+            noShadowPixels.size() != actualPixels.size() || fullGlowPixels.size() != actualPixels.size() ||
+            prev031Pixels.size() != actualPixels.size()) { exact029 = NO; continue; }
         ++comparedScenes;
         comparedBytes += expectedPixels.size();
         for (size_t j = 0; j < expectedPixels.size(); ++j) {
@@ -595,15 +604,16 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                     };
                 }
             }
-            if (undimmedPixels[j] != actualPixels[j]) ++darkDeltaBytes;
+            if (noShadowPixels[j] != actualPixels[j]) ++noShadowDeltaBytes;
             if (fullGlowPixels[j] != actualPixels[j]) ++glowDeltaBytes;
+            if (prev031Pixels[j] != actualPixels[j]) ++prev031DeltaBytes;
         }
         BOOL checkGlowDimming = (i % 2 == 0) || (i == 8) || (i == 9);
         for (size_t px = 0; px + 3 < actualPixels.size(); px += 4) {
-            if (actualPixels[px + 3] >= 200 && undimmedPixels[px + 3] >= 200) {
+            if (actualPixels[px + 3] >= 200 && noShadowPixels[px + 3] >= 200) {
                 int aL = (int)actualPixels[px + 2] * 213 + (int)actualPixels[px + 1] * 715 + (int)actualPixels[px + 0] * 72;
-                int uL = (int)undimmedPixels[px + 2] * 213 + (int)undimmedPixels[px + 1] * 715 + (int)undimmedPixels[px + 0] * 72;
-                if (aL < uL) ++darkerPixels;
+                int nL = (int)noShadowPixels[px + 2] * 213 + (int)noShadowPixels[px + 1] * 715 + (int)noShadowPixels[px + 0] * 72;
+                if (aL < nL) ++darkerFromNoShadow;
             }
             if (checkGlowDimming && actualPixels[px + 3] >= 200 && fullGlowPixels[px + 3] >= 200) {
                 int aL = (int)actualPixels[px + 2] * 213 + (int)actualPixels[px + 1] * 715 + (int)actualPixels[px + 0] * 72;
@@ -633,8 +643,8 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
         @"scenes": @12, @"comparedScenes": @(comparedScenes),
         @"expectedRenderer": @"NGReference029(frozen028)", @"lightingGain": @1.6,
         @"edgeGlowGain": @0.48, @"edgeGlowGainFrom030": @0.8, @"shadowGainFrom029": @0.8,
-        @"refractionGain": @0.75, @"darkShadowGain": @1.44, @"darkRimGain": @1.08,
-        @"lateralDarkGainFrom030": @0.6, @"topBottomBlackLineRemoved": @YES,
+        @"refractionGain": @0.75, @"darkShadowGain": @1.44,
+        @"originalSideBandRestored": @YES, @"topBottomBlackLineRemoved": @YES,
         @"backgroundBlur": @NO, @"comparedBytes": @(comparedBytes),
         @"differentBytes": @(differentBytes),
     } mutableCopy];
@@ -645,12 +655,12 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     [r check:sharpScenes == 2 && minSharpContrast >= 80.0
         name:@"backboard.gpu.optics029_high_frequency_no_blur"
         evidence:@{@"cases": @(sharpScenes), @"minimumAdjacentContrast255": @(minSharpContrast), @"minimumRequired255": @80}];
-    [r check:comparedScenes == 12 && darkDeltaBytes > 0 && darkerPixels > 0
-        name:@"backboard.gpu.dark80_native_contribution_verified"
-        evidence:@{@"cases": @(comparedScenes), @"differentBytesFromUndimmed": @(darkDeltaBytes),
-                   @"darkerPixelsFromUndimmed": @(darkerPixels),
-                   @"darkContributionMultiplier": @1.08, @"ringShadowMultiplier": @1.44,
-                   @"nativeNegative": @"reference029-undimmed.metallib"}];
+    [r check:comparedScenes == 12 && noShadowDeltaBytes > 0 && darkerFromNoShadow > 0
+        name:@"backboard.gpu.inner_ring_shadow_verified"
+        evidence:@{@"cases": @(comparedScenes), @"differentBytesFromNoShadow": @(noShadowDeltaBytes),
+                   @"darkerPixelsFromNoShadow": @(darkerFromNoShadow),
+                   @"ringShadowMultiplier": @1.44, @"ringShadowOpacity": @0.0864,
+                   @"nativeNegative": @"reference029-noshadow.metallib"}];
     [r check:comparedScenes == 12 && glowDeltaBytes > 0 && dimmerGlowPixels > 0 &&
               significantBrighterGlowPixels == 0 && maxBrighterJump255 <= 0.5
         name:@"backboard.gpu.edge_glow_reduced40_verified"
@@ -692,14 +702,14 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
             NSUInteger oh = [origSnap[@"height"] unsignedIntegerValue];
             BOOL parityChecked = NO;
             BOOL topBottomVerified = NO;
-            BOOL lateralReducedVerified = NO;
+            BOOL lateralOriginalVerified = NO;
             double maxFaceErr255 = 999.0;
             int rimLuma = 0, centerLuma = 0, fullRimLuma = 0, rim030Luma = 0;
             double rimGlowReductionRatio = 0.0, rimGlowReductionFrom030Ratio = 0.0;
             int curTopBottomDarkPixels = -1, prev030TopBottomDarkPixels = 0, topBottomBrighterVs030 = 0;
-            int curLateralDarkPixels = 0, lateralBrighterVs030 = 0, lateralDarkerVs030 = 0;
-            int curLateralMinLuma = 255, prev030LateralMinLuma = 255;
-            double lateralDarkReductionRatio = 0.0;
+            int curLateralCustomDarkPixels = -1, prev031LateralCustomDarkPixels = 0;
+            int lateralBrighterVs031 = 0, lateralDarkerVs031 = 0;
+            int curLateralMinLuma = 255, prev031LateralMinLuma = 255;
             if ([origSnap[@"ready"] boolValue] && ow >= 100 && oh >= 40) {
                 MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                               width:ow height:oh mipmapped:NO];
@@ -717,17 +727,20 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                 [flatSrc replaceRegion:MTLRegionMake2D(0, 0, ow, oh) mipmapLevel:0 withBytes:flat.data() bytesPerRow:ow * 4];
                 id<MTLTexture> bbOut = NGMakeDestinationTexture(device, ow, oh);
                 id<MTLTexture> bbOutFull = NGMakeDestinationTexture(device, ow, oh);
+                id<MTLTexture> bbOut031 = NGMakeDestinationTexture(device, ow, oh);
                 id<MTLTexture> bbOut030 = NGMakeDestinationTexture(device, ow, oh);
                 NGDockGeometryState parityGeo = { 358.0f, 88.0f, 30.0f, (float)ow / 358.0f, false, false, true };
                 id<MTLCommandBuffer> cbP = [queue commandBuffer];
                 BOOL okP = NGTheseusRenderToDestination(device, library, cbP, flatSrc, bbOut, &parityGeo, false);
                 BOOL okPF = NGReference029RenderToDestination(device, fullGlowLibrary, cbP, flatSrc, bbOutFull, &parityGeo, false);
+                BOOL okP31 = NGReference029RenderToDestination(device, prev031Library, cbP, flatSrc, bbOut031, &parityGeo, false);
                 BOOL okP30 = NGReference029RenderToDestination(device, prev030Library, cbP, flatSrc, bbOut030, &parityGeo, false);
                 [cbP commit];
                 [cbP waitUntilCompleted];
-                if (okP && okPF && okP30 && cbP.status == MTLCommandBufferStatusCompleted) {
+                if (okP && okPF && okP31 && okP30 && cbP.status == MTLCommandBufferStatusCompleted) {
                     auto bbPx = NGReadTextureBGRA(bbOut);
                     auto bbFullPx = NGReadTextureBGRA(bbOutFull);
+                    auto bb031Px = NGReadTextureBGRA(bbOut031);
                     auto bb030Px = NGReadTextureBGRA(bbOut030);
                     NGWriteBGRAPNG(bbPx.data(), ow, oh, [r.output stringByAppendingPathComponent:@"backboard-theseus-clear.png"]);
                     // Analytical iOS 17 (.iOS27) GlassRim.clear face: black=0.125, white=1.08, saturation=1.06, maxLuma=1.0
@@ -800,32 +813,31 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                                         (prev030TopBottomDarkPixels >= 4) &&
                                         (topBottomBrighterVs030 >= 4);
 
-                    // Left & right apexes (y = oh/2): 0.1.31 retains lateral contour and reduces it by 40% vs 0.1.30.
+                    // Left & right apexes (y = oh/2): 0.1.32 removes custom 0.1.31 platter black contour and restores original OLD_BAND.
+                    curLateralCustomDarkPixels = 0;
                     for (NSUInteger dx = 0; dx < 4; ++dx) {
                         const NSUInteger xs[2] = { dx, ow - 1 - dx };
                         for (int side = 0; side < 2; ++side) {
                             size_t k = ((oh / 2) * ow + xs[side]) * 4;
-                            if (bbPx[k + 3] >= 200 && bb030Px[k + 3] >= 200) {
+                            if (bbPx[k + 3] >= 200 && bb031Px[k + 3] >= 200) {
                                 int curL = (int)lround(0.2126 * bbPx[k + 2] + 0.7152 * bbPx[k + 1] + 0.0722 * bbPx[k + 0]);
-                                int p30L = (int)lround(0.2126 * bb030Px[k + 2] + 0.7152 * bb030Px[k + 1] + 0.0722 * bb030Px[k + 0]);
+                                int p31L = (int)lround(0.2126 * bb031Px[k + 2] + 0.7152 * bb031Px[k + 1] + 0.0722 * bb031Px[k + 0]);
                                 if (curL < curLateralMinLuma) curLateralMinLuma = curL;
-                                if (p30L < prev030LateralMinLuma) prev030LateralMinLuma = p30L;
-                                if (curL < flatBgLuma - 15) {
-                                    ++curLateralDarkPixels;
-                                    if (curL > p30L + 10) ++lateralBrighterVs030;
+                                if (p31L < prev031LateralMinLuma) prev031LateralMinLuma = p31L;
+                                if (curL < flatBgLuma - 2) ++curLateralCustomDarkPixels;
+                                if (p31L < flatBgLuma - 15) {
+                                    ++prev031LateralCustomDarkPixels;
+                                    if (curL > p31L + 10) ++lateralBrighterVs031;
                                 }
-                                if (curL < p30L) ++lateralDarkerVs030;
+                                if (curL < p31L) ++lateralDarkerVs031;
                             }
                         }
                     }
-                    lateralDarkReductionRatio = (flatBgLuma > prev030LateralMinLuma)
-                        ? 1.0 - (double)(flatBgLuma - curLateralMinLuma) / (double)(flatBgLuma - prev030LateralMinLuma)
-                        : 0.0;
-                    lateralReducedVerified = (curLateralDarkPixels >= 2) &&
-                                             (lateralBrighterVs030 >= 2) &&
-                                             (lateralDarkerVs030 == 0) &&
-                                             (lateralDarkReductionRatio >= 0.35) &&
-                                             (lateralDarkReductionRatio <= 0.45);
+                    lateralOriginalVerified = (comparedScenes == 12) && (prev031DeltaBytes > 0) &&
+                                              (curLateralCustomDarkPixels == 0) &&
+                                              (prev031LateralCustomDarkPixels >= 2) &&
+                                              (lateralBrighterVs031 >= 2) &&
+                                              (lateralDarkerVs031 == 0);
                 }
             }
             [r check:parityChecked && [origMeta[@"matchesClearExceptSideBandBias"] boolValue]
@@ -841,15 +853,16 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
                        @"prev030TopBottomDarkPixels": @(prev030TopBottomDarkPixels),
                        @"topBottomBrighterVs030": @(topBottomBrighterVs030),
                        @"nativeNegative": @"reference029-prev030.metallib"}];
-            [r check:lateralReducedVerified
-                name:@"backboard.gpu.lateral_dark_edge_reduced40_verified"
-            evidence:@{@"curLateralDarkPixels": @(curLateralDarkPixels),
-                       @"lateralBrighterVs030": @(lateralBrighterVs030),
-                       @"lateralDarkerVs030": @(lateralDarkerVs030),
+            [r check:lateralOriginalVerified
+                name:@"backboard.gpu.original_lateral_edge_restored_verified"
+            evidence:@{@"curLateralCustomDarkPixels": @(curLateralCustomDarkPixels),
+                       @"prev031LateralCustomDarkPixels": @(prev031LateralCustomDarkPixels),
+                       @"lateralBrighterVs031": @(lateralBrighterVs031),
+                       @"lateralDarkerVs031": @(lateralDarkerVs031),
+                       @"differentBytesFromPrev031": @(prev031DeltaBytes),
                        @"curLateralMinLuma": @(curLateralMinLuma),
-                       @"prev030LateralMinLuma": @(prev030LateralMinLuma),
-                       @"lateralDarkReductionRatio": @(lateralDarkReductionRatio),
-                       @"nativeNegative": @"reference029-prev030.metallib"}];
+                       @"prev031LateralMinLuma": @(prev031LateralMinLuma),
+                       @"nativeNegative": @"reference029-prev031.metallib"}];
             NGTheseusRendererShutdown();
             completion();
         });

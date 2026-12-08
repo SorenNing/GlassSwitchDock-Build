@@ -184,21 +184,21 @@ static bool LookupRoute(uint32_t atom, NGBackboardRoute *outRoute) {
 }
 
 static uintptr_t HookedIdentity(void *self, void *filter) {
-    if (IsOurFilter(filter)) return 0;
+    if (__builtin_expect(IsOurFilter(filter), 0)) return 0;
     return gPreviousIdentity ? gPreviousIdentity(self, filter) : 0;
 }
 
 static void HookedRender13(void *s, void *f, uintptr_t o, void *c, float a,
                            void *surf, float scale, uintptr_t flags,
                            uintptr_t x, uintptr_t y, uintptr_t z) {
-    if (IsOurFilter(f)) NGBackboardRender13(s, f, o, c, a, surf, scale, flags, x, y, z);
+    if (__builtin_expect(IsOurFilter(f), 0)) NGBackboardRender13(s, f, o, c, a, surf, scale, flags, x, y, z);
     else if (gPreviousRender13) gPreviousRender13(s, f, o, c, a, surf, scale, flags, x, y, z);
 }
 
 static void HookedRender14(void *s, void *f, uintptr_t o, void *c, float a,
                            void *surf, float scale, double d,
                            uintptr_t x, uintptr_t y, uintptr_t z) {
-    if (IsOurFilter(f)) NGBackboardRender14(s, f, o, c, a, surf, scale, d, x, y, z);
+    if (__builtin_expect(IsOurFilter(f), 0)) NGBackboardRender14(s, f, o, c, a, surf, scale, d, x, y, z);
     else if (gPreviousRender14) gPreviousRender14(s, f, o, c, a, surf, scale, d, x, y, z);
 }
 

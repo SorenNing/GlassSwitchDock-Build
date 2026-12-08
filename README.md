@@ -4,6 +4,15 @@ Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdoc
 
 Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested lighting/contour adjustments below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
 
+## 0.1.32 — original lateral dark side-band restored + stutter/thermal/smoothness optimization
+
+Authorized relative to `0.1.31`:
+- **Restore original lateral dark edge**: remove the custom `ngDockPlatterShadeAlpha` dark contour completely and restore the original Vendor `TheseusShaders.metal` side-band (`OLD_BAND` with `GLASS_BAND_EXTENT_PT = 0.5333` / `GLASS_BAND_REMAP = 0.5`), keeping top/bottom black lines absent, inner ring shadow (`0.0864`) + outer host `CALayer` shadow (`0.144`/`0.2016`, `-20%` vs `0.1.29`), edge glow `0.48×` (`-20%` vs `0.1.30`), `-25%` refraction, zero background blur, and `dock27` naming unchanged.
+- **Zero-visual-change performance, thermal & smoothness optimizations**:
+  - **GPU specialization (`no_blur_shader.py` + `NGTheseusClearRenderer.mm`)**: Metal function constants (`kDockFastClear`, `kDockOpaqueWrite`) eliminate dead `lens26Fragment`, `combinedShape*`, `lensSuperellipse`, `!chainOn`, `!nativeGlass`, unused 4 textures, and dead branches; skip interior `shapeGradient` (`-(dist + chainWarp.z) >= glowHeight + 1.5`) and deep-interior `nativeGlassNormal`, reuse `ng` across chain/rim, use `MTLLoadActionDontCare` + non-blending pipeline on exact-match destinations, and cache 4 immutable shared `id<MTLBuffer>` uniform buffers. Verified **0-byte diff** vs unoptimized Metal oracle across all 12 GPU test scenes.
+  - **`backboardd` IPC & dispatch (`NGBackboardRender.mm`, `NGBackboardRegister.mm`)**: lock-free `std::atomic` `ReadDockGeometry` cache (zero mutex per frame), atom route check before ObjC field reads, `__unsafe_unretained` field reads, and unlikely branch hints for Dock filter interception.
+  - **SpringBoard main-thread (`src/NGDock.mm`, `src/Tweak.m`)**: set QuartzCore `CABackdropLayer` overhead-cutting flags (`marginWidth = 0`, `zoom = 0`, `zoomEnabled = NO`, `usesGlobalGroupNamespace = NO`, `allowsInPlaceFiltering = NO`, `reducesCaptureBitDepth = NO`), fast steady-state exit in `NGRefreshDock` (skipping redundant `convertRect`, `subviews` scans, `CATransaction`, `NGDockUpdateShadow`, and `CAFilter` KVC), lazy `NGDockIsPresented` outside active crossfades, and skip redundant startup window scans once hooked/bound.
+
 ## 0.1.31 — lateral-only dark edge (-40%), edge glow (-20%), display name `dock27`
 
 Authorized relative to `0.1.30`:

@@ -39,6 +39,7 @@ class BackboardContracts(unittest.TestCase):
 
     def test_029_backboard_renderer_has_one_full_res_pass_no_scratch(self):
         src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        rnd = (ROOT / 'backboard/NGBackboardRender.mm').read_text()
         for obsolete in ('blurW', 'blurH', 'blurPixelsPerPoint', 'lastUsedFrame',
                          'CheckinScratchTriple', 'CheckoutScratchLocked', 'EncodeBlurPass'):
             self.assertNotIn(obsolete, src)
@@ -47,9 +48,16 @@ class BackboardContracts(unittest.TestCase):
         self.assertIn('id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };', src)
         self.assertIn('setFragmentTextures:textures withRange:NSMakeRange(0, 5)', src)
         self.assertIn('gReusablePassDesc', src)
+        self.assertIn('gReusableOpaquePassDesc', src)
+        self.assertIn('MTLFunctionConstantValues', src)
+        self.assertIn('MTLLoadActionDontCare', src)
+        self.assertIn('attOq.blendingEnabled = NO;', src)
+        self.assertIn('gUniformBuffers', src)
+        self.assertIn('setFragmentBuffer:uniformBuffer offset:0 atIndex:0', src)
         self.assertIn('gZeroMergeBuffer', src)
         self.assertIn('setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1', src)
         self.assertIn('dstW = destinationTexture.width', src)
+        self.assertIn('std::atomic', rnd)
 
     def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):
         res = (ROOT / 'backboard/NGBackboardResolver.mm').read_text()
