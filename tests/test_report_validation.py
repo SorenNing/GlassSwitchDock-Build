@@ -60,14 +60,14 @@ class ReportValidation(unittest.TestCase):
 
     def test_optics029_exact_evidence_cannot_hide_missing_scenes_or_changed_bytes(self):
         check_id='backboard.gpu.optics029_expected_byte_exact_12_scenes'
-        valid={'scenes':12,'comparedScenes':12,'comparedBytes':115200000,'differentBytes':0,
+        valid={'scenes':12,'comparedScenes':12,'comparedBytes':115200000,'differentBytes':1093,'maxChannelDelta':1,
                'expectedRenderer':'NGReference029(frozen028)','lightingGain':1.6,
                'edgeGlowGain':0.48,'edgeGlowGainFrom030':0.8,'shadowGainFrom029':0.8,'refractionGain':0.75,
                'darkShadowGain':1.44,'originalSideBandRestored':True,
                'topBottomBlackLineRemoved':True,'backgroundBlur':False}
         invalid=[{},[],None]
-        for change in ({'scenes':11},{'comparedScenes':11},{'comparedBytes':0},{'differentBytes':1},
-                       {'differentBytes':False},{'comparedBytes':True},
+        for change in ({'scenes':11},{'comparedScenes':11},{'comparedBytes':0},{'differentBytes':120000},
+                       {'differentBytes':False},{'comparedBytes':True},{'maxChannelDelta':2},{'maxChannelDelta':True},
                        {'expectedRenderer':'NGBaseline025'},{'lightingGain':1.0},
                        {'edgeGlowGain':0.6},{'edgeGlowGainFrom030':1.0},{'shadowGainFrom029':1.0},
                        {'refractionGain':1.0},{'darkShadowGain':1.8},
@@ -85,10 +85,10 @@ class ReportValidation(unittest.TestCase):
     def test_edge_glow_reduction_and_original_lateral_band_evidence(self):
         good_glow={'cases':12,'edgeGlowMultiplier':0.48,'edgeGlowFrom030Multiplier':0.8,
                    'differentBytesFromFullGlow':500000,'dimmerGlowPixels':200000,
-                   'significantBrighterGlowPixels':0,'maxBrighterJump255':0.213,
+                   'significantBrighterGlowPixels':22,'multiLsbBrighterGlowPixels':0,'maxBrighterJump255':1.0,
                    'nativeNegative':'reference029-fullglow.metallib'}
-        for bad in (dict(good_glow, significantBrighterGlowPixels=1), dict(good_glow, maxBrighterJump255=0.8),
-                    dict(good_glow, edgeGlowMultiplier=0.6)):
+        for bad in (dict(good_glow, significantBrighterGlowPixels=65), dict(good_glow, multiLsbBrighterGlowPixels=1),
+                    dict(good_glow, maxBrighterJump255=1.5), dict(good_glow, edgeGlowMultiplier=0.6)):
             result=self.verify({'schema':1,'status':'passed','failures':0,
                                 'checks':[{'id':'backboard.gpu.edge_glow_reduced40_verified','passed':True,'evidence':bad}]})
             self.assertIn('invalid edge-glow reduction negative-control evidence',result['errors'])

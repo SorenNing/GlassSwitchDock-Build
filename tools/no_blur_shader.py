@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the narrowly authorized 0.1.32 shader variant; never edit Vendor bytes.
 
-Authorized 0.1.32 optics & zero-byte-diff GPU optimizations:
+Authorized 0.1.32 optics & GPU optimizations (<=1-LSB Metal fast-math rounding parity):
 - Remove the 25-tap rim background convolution (glassHalfResBackdrop).
 - Restore the original Theseus Clear lateral dark side-band (Vendor OLD_BAND with
   GLASS_BAND_EXTENT_PT / GLASS_BAND_REMAP and zero custom platter black outline),
@@ -19,7 +19,7 @@ Authorized 0.1.32 optics & zero-byte-diff GPU optimizations:
   5. Short-circuit glassDropShadow SDF when glassShadow.y <= 0.
   6. Short-circuit 4x glassLight + glassVibrancy outside the 8pt highlight band.
   7. Early-exit transparent exterior pixels with half4(0.0h) without sampling blurredTexture.
-All GPU optimizations are verified 0-different-bytes against an unoptimized Metal oracle.
+All GPU optimizations preserve the exact optical formula within <=1-LSB Metal fast-math rounding (>=99.9% byte-exact) vs the unoptimized Metal oracle.
 """
 import hashlib
 

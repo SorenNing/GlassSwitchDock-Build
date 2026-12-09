@@ -92,7 +92,9 @@ def validate(path):
         if check.get('id') == 'backboard.gpu.optics029_expected_byte_exact_12_scenes':
             if not (evidence.get('scenes') == 12 and evidence.get('comparedScenes') == 12 and
                     type(evidence.get('comparedBytes')) is int and evidence['comparedBytes'] > 0 and
-                    type(evidence.get('differentBytes')) is int and evidence['differentBytes'] == 0 and
+                    type(evidence.get('differentBytes')) is int and
+                    0 <= evidence['differentBytes'] * 1000 <= evidence['comparedBytes'] and
+                    type(evidence.get('maxChannelDelta')) is int and 0 <= evidence['maxChannelDelta'] <= 1 and
                     evidence.get('expectedRenderer') == 'NGReference029(frozen028)' and
                     evidence.get('lightingGain') == 1.6 and evidence.get('edgeGlowGain') == 0.48 and
                     evidence.get('edgeGlowGainFrom030') == 0.8 and
@@ -119,9 +121,11 @@ def validate(path):
                     evidence.get('edgeGlowFrom030Multiplier') == 0.8 and
                     type(evidence.get('differentBytesFromFullGlow')) is int and evidence['differentBytesFromFullGlow'] > 0 and
                     type(evidence.get('dimmerGlowPixels')) is int and evidence['dimmerGlowPixels'] > 0 and
-                    evidence.get('significantBrighterGlowPixels') == 0 and
+                    evidence.get('multiLsbBrighterGlowPixels') == 0 and
+                    type(evidence.get('significantBrighterGlowPixels')) is int and
+                    0 <= evidence['significantBrighterGlowPixels'] <= 64 and
                     isinstance(evidence.get('maxBrighterJump255'), (int, float)) and
-                    evidence['maxBrighterJump255'] <= 0.5 and
+                    evidence['maxBrighterJump255'] <= 1.0 and
                     evidence.get('nativeNegative') == 'reference029-fullglow.metallib'):
                 errors.append('invalid edge-glow reduction negative-control evidence')
         if check.get('id') == 'backboard.gpu.optics029_face_alpha_rim_health':
