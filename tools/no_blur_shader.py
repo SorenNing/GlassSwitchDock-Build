@@ -7,8 +7,8 @@ Authorized 0.1.32 optics & zero-byte-diff GPU optimizations:
   GLASS_BAND_EXTENT_PT / GLASS_BAND_REMAP and zero custom platter black outline),
   keeping the 0.48x edge glow reduction (-20% vs 0.1.30 / -52% vs 0.1.29) and
   active inner ring shadow (params.glassShadow.x = 0.06 * 1.8 * 0.8 = 0.0864).
-- Eliminate strictly dead GPU shader work with Metal function constants
-  (kDockFastClear / kDockOpaqueWrite) plus deep-interior gradient/normal skips:
+- Eliminate strictly dead GPU shader work with Metal function constant
+  (kDockFastClear) plus deep-interior gradient/normal skips:
   1. Compile out lens26Fragment, combinedShape*, lensSuperellipse, !chainOn, !nativeGlass,
      glassFrostTap (wideBlur/wideFill/blurredTexture), itemTexture, tintComposite,
      flexGlow, and dead shadow/feather branches when kDockFastClear is specialized.
@@ -28,9 +28,7 @@ VENDOR_SHA256 = '608b0a6dd118a035c72c84009b56233d69e42b3020e95e9b184e72bf250db3f
 FUNCTION_CONSTANTS_HEADER = '''using namespace metal;
 
 constant bool kDockFastClear [[function_constant(0)]];
-constant bool kDockOpaqueWrite [[function_constant(1)]];
-#define NG_FAST_CLEAR (is_function_constant_defined(kDockFastClear) && kDockFastClear)
-#define NG_OPAQUE_WRITE (is_function_constant_defined(kDockOpaqueWrite) && kDockOpaqueWrite)'''
+#define NG_FAST_CLEAR (is_function_constant_defined(kDockFastClear) && kDockFastClear)'''
 
 FRAME_DIST_OLD = '''static float glassFrameDistance(float2 q, float2 center, float2 halfSize, constant GlassParams& params,
                                 constant MergeShape* mergeShapes, int mergeCount, float mergeK) {'''
@@ -38,7 +36,7 @@ FRAME_DIST_OLD = '''static float glassFrameDistance(float2 q, float2 center, flo
 FRAME_DIST_NEW = '''static float glassFrameDistance(float2 q, float2 center, float2 halfSize, constant GlassParams& params,
                                 constant MergeShape* mergeShapes, int mergeCount, float mergeK) {
     if (NG_FAST_CLEAR) {
-        float fastD = (params.tintParams.z > 0.5)
+        float fastD = (params.tintParams.z > 0.5 && params.cornerRadius < 0.0)
             ? glassSupercircleDistance(q, center, halfSize, min(halfSize.x, halfSize.y))
             : shapeDistance(q, center, halfSize, params.cornerRadius);
         return fastD + params.chainWarp.z;
@@ -185,7 +183,7 @@ NEW_FRAG_ENTRY = '''    constexpr sampler textureSampler(
         float2 pixelPos = in.texCoord * params.viewSize;
         float2 center = params.viewSize * 0.5;
         float2 halfSize = center;
-        bool isCapsule = params.tintParams.z > 0.5;
+        bool isCapsule = (params.tintParams.z > 0.5) && (params.cornerRadius < 0.0);
         float dist = isCapsule
             ? glassSupercircleDistance(pixelPos, center, halfSize, min(halfSize.x, halfSize.y))
             : shapeDistance(pixelPos, center, halfSize, params.cornerRadius);
@@ -218,14 +216,13 @@ NEW_FRAG_ENTRY = '''    constexpr sampler textureSampler(
             float2 toUV = 1.0 / max(params.viewSize, float2(1.0));
             zuv = in.texCoord + (z - pixelPos) * toUV;
         }
-        float3 tap = float3(sourceTexture.sample(textureSampler, zuv).rgb);
-        float3 body = glassFace(tap, params);
+        half3 tap = sourceTexture.sample(textureSampler, zuv).rgb;
+        float3 body = glassFace(float3(tap), params);
         float3 back = (rimD > -1.0)
             ? float3(sourceTexture.sample(textureSampler, in.texCoord).rgb)
             : float3(0.0);
-        half4 outColor = glassRimComposite(body, half4(0.0h), params, rimD, nrm, pixelPos, center, halfSize,
-                                           back, back, mergeShapes, 0, 1.0, needNormal, ng);
-        return NG_OPAQUE_WRITE ? half4(outColor.rgb * outColor.a, outColor.a) : outColor;
+        return glassRimComposite(body, half4(0.0h), params, rimD, nrm, pixelPos, center, halfSize,
+                                 back, back, mergeShapes, 0, 1.0, needNormal, ng);
     }
 
     float2 pixelPos = in.texCoord * params.viewSize;'''
@@ -264,15 +261,6 @@ NEW_EXTERIOR = '''    } else {
         color = blurredTexture.sample(textureSampler, in.texCoord);
     }'''
 
-OLD_FRAG_RETURN = '''    color.a *= half(params.opacity);
-
-    return color;'''
-
-NEW_FRAG_RETURN = '''    color.a *= half(params.opacity);
-
-    return NG_OPAQUE_WRITE ? half4(color.rgb * color.a, color.a) : color;'''
-
-
 def without_background_blur(original):
     if hashlib.sha256(original.encode()).hexdigest() != VENDOR_SHA256:
         raise ValueError('029 variant requires the immutable pinned Theseus shader')
@@ -295,7 +283,6 @@ def without_background_blur(original):
         (OLD_FRAG_ENTRY, NEW_FRAG_ENTRY, 1),
         (OLD_CHAIN_NORMALS, NEW_CHAIN_NORMALS, 1),
         (OLD_EXTERIOR, NEW_EXTERIOR, 1),
-        (OLD_FRAG_RETURN, NEW_FRAG_RETURN, 1),
     )
     for old, new, expected in patches:
         if source.count(old) != expected:

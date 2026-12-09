@@ -42,7 +42,7 @@ class OriginalSideBandAndFastOpt(unittest.TestCase):
             self.assertIn('GLASS_BAND_REMAP', variant)
             self.assertIn('color = mix(baseClamped, glowed, 0.48f);', variant)
         self.assertIn('kDockFastClear', prod)
-        self.assertIn('kDockOpaqueWrite', prod)
+        self.assertNotIn('kDockOpaqueWrite', prod)
         self.assertIn('0.0f * clamp(ring, 0.0, 1.0)', noshadow)
         self.assertNotIn('0.48f', full)
         self.assertIn('clamp(shadeAlpha * 1.08f, 0.0f, 1.0f)', prev031)
