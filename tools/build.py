@@ -204,7 +204,6 @@ class Build:
             variants.append(('reference029', reference.reference_shader(original)))
             variants.append(('reference029-noshadow', reference.reference_shader(original, glow_mix=0.48, no_ring_shadow=True)))
             variants.append(('reference029-fullglow', reference.reference_shader(original, glow_mix=1.0)))
-            variants.append(('reference029-prev031', reference.reference_shader(original, original_band=False, dark_custom=True, lateral_only=True, shade_gain=1.08, glow_mix=0.48)))
             variants.append(('reference029-prev030', reference.reference_shader(original, original_band=False, dark_custom=True, lateral_only=False, shade_gain=1.80, glow_mix=0.60)))
         for name, text in variants:
             shader = self.obj / (name + '.metal')

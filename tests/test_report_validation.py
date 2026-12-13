@@ -113,12 +113,10 @@ class ReportValidation(unittest.TestCase):
             result=self.verify({'schema':1,'status':'passed','failures':0,
                                 'checks':[{'id':'backboard.gpu.top_bottom_black_line_removed_verified','passed':True,'evidence':bad_tb}]})
             self.assertIn('invalid top/bottom black-line removal evidence',result['errors'])
-        good_lat={'curLateralCustomDarkPixels':0,'prev031LateralCustomDarkPixels':4,
-                  'lateralBrighterVs031':6,'lateralDarkerVs031':0,'differentBytesFromPrev031':42000,
-                  'curLateralMinLuma':125,'prev031LateralMinLuma':84,
-                  'nativeNegative':'reference029-prev031.metallib'}
-        for bad_lat in (dict(good_lat, curLateralCustomDarkPixels=1), dict(good_lat, prev031LateralCustomDarkPixels=1),
-                        dict(good_lat, lateralDarkerVs031=1), dict(good_lat, differentBytesFromPrev031=0)):
+        good_lat={'leftMaxDrop255':69,'rightMaxDrop255':69,'differentBytesFromZeroBias':42000,
+                  'nativeNegative':'zero_bias_control'}
+        for bad_lat in (dict(good_lat, leftMaxDrop255=11), dict(good_lat, rightMaxDrop255=0),
+                        dict(good_lat, differentBytesFromZeroBias=0), dict(good_lat, nativeNegative='other')):
             result=self.verify({'schema':1,'status':'passed','failures':0,
                                 'checks':[{'id':'backboard.gpu.original_lateral_edge_restored_verified','passed':True,'evidence':bad_lat}]})
             self.assertIn('invalid original lateral dark-edge restoration evidence',result['errors'])

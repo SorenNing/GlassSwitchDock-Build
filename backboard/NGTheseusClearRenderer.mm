@@ -401,6 +401,8 @@ void NGTheseusBuildClearParams(float widthPx,
     outParams->chainInner.x *= 0.75f;
     outParams->glassOuter.x *= 0.75f;
     outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
+    // 0.1.33: restore the upstream Clear side-band colour bias.
+    outParams->glassRim.w = -0.3f;
 }
 
 BOOL NGTheseusRenderToDestination(id<MTLDevice> device,

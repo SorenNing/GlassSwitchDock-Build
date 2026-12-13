@@ -1,6 +1,10 @@
 # Exact-output Dock build contract
 
-## Current 0.1.32 scoped override
+## Current 0.1.33 scoped override
+
+Relative to 0.1.32 the sole production optical change is `glassRim.w = -0.3` (upstream Clear side-band bias). Require visible darkening on both sides against a zero-bias control; retain the top/bottom straight-edge, glow and shadow gates below.
+
+## 0.1.32 scoped override
 The following historical 0.1.25–0.1.31 exact-output clauses remain the baseline except for this explicitly authorized override (Option B + 0.1.30 shadows -20% + 0.1.31 edge glow -20% / display name `dock27` + 0.1.32 original lateral dark side-band restored & stutter/thermal/FPS/overhead optimizations):
 - Remove all 4 background Gaussian passes, blur scratch textures/pipelines and the 25-tap rim-backdrop convolution; render directly from full-resolution sharp input in one composite pass.
 - Multiply refraction displacement amplitudes (`mergeParams.w`, `chainInner.x`, `glassOuter.x`) by 0.75.

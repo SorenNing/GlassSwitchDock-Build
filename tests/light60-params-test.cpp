@@ -126,6 +126,7 @@ static void ApplyIndependent029Expectation(NGTheseusGlassParams &expected) {
     expected.chainInner.x *= 0.75f;
     expected.glassOuter.x *= 0.75f;
     expected.glassShadow.x = 0.06f * 1.8f * 0.8f;
+    expected.glassRim.w = -0.3f;
 }
 
 static constexpr size_t k029Offsets[] = {
@@ -133,7 +134,8 @@ static constexpr size_t k029Offsets[] = {
     offsetof(NGTheseusGlassParams, chainInner),
     offsetof(NGTheseusGlassParams, glassOuter),
     offsetof(NGTheseusGlassParams, glassBlur) + 3*sizeof(float),
-    offsetof(NGTheseusGlassParams, glassShadow)
+    offsetof(NGTheseusGlassParams, glassShadow),
+    offsetof(NGTheseusGlassParams, glassRim) + offsetof(simd_float4, w)
 };
 
 static void RequireNonRefractionBytes028(const NGTheseusGlassParams &actual,
@@ -214,7 +216,7 @@ int main() {
     }
     assert(cases == 100000);
     std::printf("OPTICS029_FROZEN028_BYTES_EXACT_OK cases=%u bytes=%zu expected_renderer_bytes=%zu "
-                "authorized_scalars=5 preserved_bytes_per_case=1132 bright_scalars_unchanged=11 original_side_band=1 "
+                "authorized_scalars=6 preserved_bytes_per_case=1128 bright_scalars_unchanged=11 original_side_band=1 "
                 "dual_theme/dual_shape/coarse/scale/boundaries/88pt3x/optionB_ring_shadow=PASS\n",
                 cases, size_t(cases)*sizeof(NGTheseusGlassParams), size_t(cases)*sizeof(NGTheseusGlassParams));
 }

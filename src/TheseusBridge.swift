@@ -33,10 +33,6 @@ final class NGClearDockView: TheseusView {
             lastRadius = radius
             lastSize = bounds.size
             var config = TheseusConfiguration.clear
-            // Only the desktop Clear surface: remove the negative lateral-band
-            // bias, which otherwise draws a fine dark contour at the side tips.
-            // All vendor presets, switches, refraction and face colours stay intact.
-            config.glassRim?.bandBias = 0
             config.captureMethod = TheseusCapability.isDeviceSupported ? .layerRendering : .surfaceBased
             config.shape.cornerRadius = min(max(radius, 0.01), min(bounds.width, bounds.height) / 2)
             // Clear has no external drop shadow. The Dock uses the system's

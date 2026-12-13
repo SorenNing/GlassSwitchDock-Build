@@ -38,12 +38,16 @@ OPTICS029_BLOCK = """    // 0.1.29 (-25% refraction) + 0.1.30 (-20% shadow) + 0.
     outParams->glassOuter.x *= 0.75f;
     outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
 """
+BAND033_BLOCK = '    // 0.1.33: restore the upstream Clear side-band colour bias.\n    outParams->glassRim.w = -0.3f;\n'
 COMPAT029 = '    // Kept for ABI compatibility; 029 never enables background Gaussian sampling.\n    (void)hasCoarseBlur;\n'
 
 
 def strip_authorized_029(builder):
-    if builder.count(OPTICS029_BLOCK) != 1 or not builder.endswith(OPTICS029_BLOCK + '}'):
-        raise AssertionError('expected sole 029 amplitude block at builder tail')
+    if builder.count(BAND033_BLOCK) != 1 or not builder.endswith(OPTICS029_BLOCK + BAND033_BLOCK + '}'):
+        raise AssertionError('expected sole 029 amplitude and 033 band-bias blocks at builder tail')
+    builder = builder.replace(BAND033_BLOCK, '', 1)
+    if builder.count(OPTICS029_BLOCK) != 1:
+        raise AssertionError('duplicate 029 amplitude block')
     if builder.count(COMPAT029) != 1:
         raise AssertionError('missing exact no-blur compatibility hunk')
     old = 'outParams->glassBlur = simd_make_float4(0.0f, 0.0f, isDark ? 1.0f : 0.0f, 0.0f);'
@@ -145,7 +149,9 @@ class ExactPerformance(unittest.TestCase):
     def test_029_strip_rejects_missing_duplicate_moved_or_altered_hunks(self):
         source = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
         builder = function(source, 'NGTheseusBuildClearParams')
-        invalid = [builder.replace(OPTICS029_BLOCK, ''), builder.replace(OPTICS029_BLOCK, OPTICS029_BLOCK*2),
+        invalid = [builder.replace(BAND033_BLOCK, ''), builder.replace(BAND033_BLOCK, BAND033_BLOCK*2),
+                   builder.replace('glassRim.w = -0.3f', 'glassRim.w = 0.0f'),
+                   builder.replace(OPTICS029_BLOCK, ''), builder.replace(OPTICS029_BLOCK, OPTICS029_BLOCK*2),
                    builder.replace('chainInner.x *= 0.75f', 'chainInner.y *= 0.75f'),
                    builder.replace('glassOuter.x *= 0.75f', 'glassOuter.x *= 0.8f'),
                    builder.replace(COMPAT029, ''), builder.replace(OPTICS029_BLOCK, OPTICS029_BLOCK+'    outParams->iorFactor *= 0.75f;\n')]
@@ -186,7 +192,7 @@ class ExactPerformance(unittest.TestCase):
         self.assertIn('comparedScenes == 12 && comparedBytes > 0 && maxChannelDelta <= 1 && differentBytes * 1000 <= comparedBytes', source)
         self.assertIn('backboard.gpu.optics029_face_alpha_rim_health', source)
         self.assertIn('(maxFaceErr255 <= 4.0) && (bbPx[ck + 3] >= 250) && (bbPx[3] == 0) && (rimLuma > centerLuma)', source)
-        self.assertIn('[origMeta[@"matchesClearExceptSideBandBias"] boolValue]', source)
+        self.assertIn('[origMeta[@"matchesClearPreset"] boolValue]', source)
         self.assertIn('backboard.gpu.optics029_high_frequency_no_blur', source)
         self.assertIn('backboard.gpu.inner_ring_shadow_verified', source)
         self.assertIn('backboard.gpu.edge_glow_reduced40_verified', source)
@@ -197,7 +203,7 @@ class ExactPerformance(unittest.TestCase):
         self.assertIn('rimGlowReductionFrom030Ratio', source)
         self.assertIn('reference029-noshadow', source)
         self.assertIn('reference029-fullglow', source)
-        self.assertIn('reference029-prev031', source)
+        self.assertIn('zero_bias_control', source)
         self.assertIn('reference029-prev030', source)
         self.assertIn('0.144', source)
         self.assertIn('0.2016', source)
@@ -231,7 +237,7 @@ static simd_float4 simd_make_float4(float x,float y,float z,float w) { return {x
 """ + structs + '\n' + '\n'.join(builders) + (ROOT / 'tests/light60-params-test.cpp').read_text()
         result = compile_run(code)
         self.assertIn('OPTICS029_FROZEN028_BYTES_EXACT_OK cases=100000 bytes=115200000', result)
-        self.assertIn('authorized_scalars=5 preserved_bytes_per_case=1132 bright_scalars_unchanged=11 original_side_band=1', result)
+        self.assertIn('authorized_scalars=6 preserved_bytes_per_case=1128 bright_scalars_unchanged=11 original_side_band=1', result)
         self.assertIn('88pt3x/optionB_ring_shadow=PASS', result)
 
     def test_real_uniform_cache_matches_uncached_production_bytes(self):

@@ -20,11 +20,12 @@ void NGReference029BuildClearParams(float widthPx, float heightPx, float radiusP
     outParams->glassOuter.x *= 0.75f;
     outParams->mergeParams.w *= 0.75f;
     outParams->glassShadow.x = 0.06f * 1.8f * 0.8f;
+    outParams->glassRim.w = -0.3f; // Independent upstream Clear default.
 }
 
 extern "C" BOOL NGReference029RenderToDestination(id<MTLDevice> device, id<MTLLibrary> library,
     id<MTLCommandBuffer> cb, id<MTLTexture> input, id<MTLTexture> output,
-    const NGDockGeometryState *geometry, bool dark) {
+    const NGDockGeometryState *geometry, bool dark, bool zeroBias) {
     if (!device || !library || !cb || !input || !output) return NO;
     // Deliberately uncached and independent of production pipeline/uniform code.
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
@@ -66,6 +67,7 @@ extern "C" BOOL NGReference029RenderToDestination(id<MTLDevice> device, id<MTLLi
     }
     NGTheseusGlassParams params;
     NGReference029BuildClearParams(w,h,radius,scale,dark,capsule,false,&params);
+    if (zeroBias) params.glassRim.w = 0.0f;
     NGTheseusMergeShape shapes[8] = {};
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = output;

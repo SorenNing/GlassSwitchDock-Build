@@ -141,12 +141,10 @@ def validate(path):
                     evidence.get('nativeNegative') == 'reference029-prev030.metallib'):
                 errors.append('invalid top/bottom black-line removal evidence')
         if check.get('id') == 'backboard.gpu.original_lateral_edge_restored_verified':
-            if not (evidence.get('curLateralCustomDarkPixels') == 0 and
-                    type(evidence.get('prev031LateralCustomDarkPixels')) is int and evidence['prev031LateralCustomDarkPixels'] >= 2 and
-                    type(evidence.get('lateralBrighterVs031')) is int and evidence['lateralBrighterVs031'] >= 2 and
-                    evidence.get('lateralDarkerVs031') == 0 and
-                    type(evidence.get('differentBytesFromPrev031')) is int and evidence['differentBytesFromPrev031'] > 0 and
-                    evidence.get('nativeNegative') == 'reference029-prev031.metallib'):
+            if not (type(evidence.get('leftMaxDrop255')) is int and 12 <= evidence['leftMaxDrop255'] <= 255 and
+                    type(evidence.get('rightMaxDrop255')) is int and 12 <= evidence['rightMaxDrop255'] <= 255 and
+                    type(evidence.get('differentBytesFromZeroBias')) is int and evidence['differentBytesFromZeroBias'] > 0 and
+                    evidence.get('nativeNegative') == 'zero_bias_control'):
                 errors.append('invalid original lateral dark-edge restoration evidence')
         if check.get('id', '').startswith('screenshot.'):
             png(evidence.get('file', ''))
