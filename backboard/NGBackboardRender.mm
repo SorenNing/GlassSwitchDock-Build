@@ -3,6 +3,7 @@
 #import "NGDockIPC.h"
 #import "NGDockAppearance.h"
 #import <os/lock.h>
+#import <dispatch/dispatch.h>
 #include <atomic>
 #include <notify.h>
 #include <string.h>
@@ -12,9 +13,10 @@ namespace {
 static NGBackboardRenderBindings gBindings{};
 static bool gConfigured = false;
 static os_unfair_lock gNotifyLock = OS_UNFAIR_LOCK_INIT;
-static std::atomic<int> gStateTokens[2]{{-1}, {-1}};
-static std::atomic<bool> gHasPackedGeometry[2]{{false}, {false}};
-static std::atomic<uint64_t> gPackedGeometry[2]{{0}, {0}};
+static std::atomic<bool> gGeometrySubscribed[2]{};
+static std::atomic<uint64_t> gPackedGeometry[2]{};
+static int gStateTokens[2] = {-1, -1};
+static uint64_t gGeometryGeneration[2]{}; // Protected by gNotifyLock.
 
 struct RenderCall {
     void *self;
@@ -53,36 +55,38 @@ static bool DimensionMatches(NSUInteger source, NSUInteger destination) {
 }
 
 static NGDockGeometryState ReadDockGeometry(bool isFloating) {
-    NGDockGeometryState empty = {0.0f, 0.0f, 0.0f, 3.0f, false, false, false};
-    int slot = isFloating ? 1 : 0;
-    int token = gStateTokens[slot].load(std::memory_order_acquire);
-    if (__builtin_expect(token < 0, 0)) {
+    const unsigned slot = isFloating ? 1 : 0;
+    if (__builtin_expect(!gGeometrySubscribed[slot].load(std::memory_order_acquire), 0)) {
         static const char *const kSlotNames[2] = { NG_DOCK_STATE_SLOT_DOCK, NG_DOCK_STATE_SLOT_FLOATING };
+        static dispatch_queue_t queue = dispatch_queue_create("com.ning.glassswitchdock.geometry", DISPATCH_QUEUE_SERIAL);
         os_unfair_lock_lock(&gNotifyLock);
-        token = gStateTokens[slot].load(std::memory_order_relaxed);
-        if (token < 0) {
+        if (!gGeometrySubscribed[slot].load(std::memory_order_relaxed)) {
+            const uint64_t generation = ++gGeometryGeneration[slot];
             int registered = -1;
-            if (notify_register_check(kSlotNames[slot], &registered) == NOTIFY_STATUS_OK && registered >= 0) {
-                gHasPackedGeometry[slot].store(false, std::memory_order_relaxed);
-                gStateTokens[slot].store(registered, std::memory_order_release);
-                token = registered;
+            if (notify_register_dispatch(kSlotNames[slot], &registered, queue, ^(int token) {
+                // Serialize the initial read and notification delivery. A queued
+                // callback can never overwrite a newer value with an older seed.
+                os_unfair_lock_lock(&gNotifyLock);
+                if (gGeometryGeneration[slot] == generation && gStateTokens[slot] == token) {
+                    uint64_t packed = 0;
+                    if (notify_get_state(token, &packed) != NOTIFY_STATUS_OK) packed = 0;
+                    gPackedGeometry[slot].store(packed, std::memory_order_release);
+                }
+                os_unfair_lock_unlock(&gNotifyLock);
+            }) == NOTIFY_STATUS_OK) {
+                uint64_t packed = 0;
+                if (notify_get_state(registered, &packed) == NOTIFY_STATUS_OK) {
+                    gStateTokens[slot] = registered;
+                    gPackedGeometry[slot].store(packed, std::memory_order_relaxed);
+                    gGeometrySubscribed[slot].store(true, std::memory_order_release);
+                } else {
+                    notify_cancel(registered);
+                }
             }
         }
         os_unfair_lock_unlock(&gNotifyLock);
     }
-    if (token < 0) return empty;
-    int changed = 0;
-    if (gHasPackedGeometry[slot].load(std::memory_order_acquire) &&
-        notify_check(token, &changed) == NOTIFY_STATUS_OK &&
-        changed == 0) {
-        return NGDockUnpackGeometryState(gPackedGeometry[slot].load(std::memory_order_relaxed));
-    }
-
-    uint64_t packed = 0;
-    if (notify_get_state(token, &packed) != NOTIFY_STATUS_OK) return empty;
-    gPackedGeometry[slot].store(packed, std::memory_order_relaxed);
-    gHasPackedGeometry[slot].store(true, std::memory_order_release);
-    return NGDockUnpackGeometryState(packed);
+    return NGDockUnpackGeometryState(gPackedGeometry[slot].load(std::memory_order_acquire));
 }
 
 static void RunStockPass(const RenderCall &a) {
@@ -193,10 +197,12 @@ void NGBackboardRenderShutdown(void) {
     gConfigured = false;
     os_unfair_lock_lock(&gNotifyLock);
     for (int i = 0; i < 2; ++i) {
-        int token = gStateTokens[i].exchange(-1, std::memory_order_acq_rel);
+        ++gGeometryGeneration[i];
+        const int token = gStateTokens[i];
+        gStateTokens[i] = -1;
+        gPackedGeometry[i].store(0, std::memory_order_release);
+        gGeometrySubscribed[i].store(false, std::memory_order_release);
         if (token >= 0) notify_cancel(token);
-        gHasPackedGeometry[i].store(false, std::memory_order_release);
-        gPackedGeometry[i].store(0, std::memory_order_relaxed);
     }
     os_unfair_lock_unlock(&gNotifyLock);
     NGTheseusRendererShutdown();

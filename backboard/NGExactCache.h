@@ -10,26 +10,37 @@ class NGExactCache {
     struct Entry { Key key{}; Value value{}; uint64_t used = 0; bool valid = false; };
     Entry entries_[Capacity]{};
     uint64_t sequence_ = 0;
+    size_t lastHit_ = 0;
 public:
     void clear() {
         for (auto &e : entries_) e.valid = false;
         sequence_ = 0;
+        lastHit_ = 0;
     }
     template <typename Builder>
     const Value &get(const Key &key, Builder build) {
-        Entry *victim = &entries_[0];
-        for (auto &e : entries_) {
-            if (e.valid && e.key == key) {
+        Entry &mru = entries_[lastHit_];
+        if (mru.valid && mru.key == key) {
+            mru.used = ++sequence_;
+            return mru.value;
+        }
+        size_t victim = 0;
+        for (size_t i = 0; i < Capacity; ++i) {
+            Entry &e = entries_[i];
+            if (i != lastHit_ && e.valid && e.key == key) {
                 e.used = ++sequence_;
+                lastHit_ = i;
                 return e.value;
             }
-            if (!e.valid || (victim->valid && e.used < victim->used)) victim = &e;
+            if (!e.valid || (entries_[victim].valid && e.used < entries_[victim].used)) victim = i;
         }
-        victim->value = build(key);
-        victim->key = key;
-        victim->valid = true;
-        victim->used = ++sequence_;
-        return victim->value;
+        Entry &e = entries_[victim];
+        e.value = build(key);
+        e.key = key;
+        e.valid = true;
+        e.used = ++sequence_;
+        lastHit_ = victim;
+        return e.value;
     }
 };
 

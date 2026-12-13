@@ -113,6 +113,66 @@ def compile_run(code):
         print(result.stdout.strip())
         return result.stdout
 
+# Reverse only the reviewed MRU hunk before checking the original header hash.
+CACHE_MRU_BEFORE = '''    uint64_t sequence_ = 0;
+public:
+    void clear() {
+        for (auto &e : entries_) e.valid = false;
+        sequence_ = 0;
+    }
+    template <typename Builder>
+    const Value &get(const Key &key, Builder build) {
+        Entry *victim = &entries_[0];
+        for (auto &e : entries_) {
+            if (e.valid && e.key == key) {
+                e.used = ++sequence_;
+                return e.value;
+            }
+            if (!e.valid || (victim->valid && e.used < victim->used)) victim = &e;
+        }
+        victim->value = build(key);
+        victim->key = key;
+        victim->valid = true;
+        victim->used = ++sequence_;
+        return victim->value;
+    }
+'''
+CACHE_MRU_AFTER = '''    uint64_t sequence_ = 0;
+    size_t lastHit_ = 0;
+public:
+    void clear() {
+        for (auto &e : entries_) e.valid = false;
+        sequence_ = 0;
+        lastHit_ = 0;
+    }
+    template <typename Builder>
+    const Value &get(const Key &key, Builder build) {
+        Entry &mru = entries_[lastHit_];
+        if (mru.valid && mru.key == key) {
+            mru.used = ++sequence_;
+            return mru.value;
+        }
+        size_t victim = 0;
+        for (size_t i = 0; i < Capacity; ++i) {
+            Entry &e = entries_[i];
+            if (i != lastHit_ && e.valid && e.key == key) {
+                e.used = ++sequence_;
+                lastHit_ = i;
+                return e.value;
+            }
+            if (!e.valid || (entries_[victim].valid && e.used < entries_[victim].used)) victim = i;
+        }
+        Entry &e = entries_[victim];
+        e.value = build(key);
+        e.key = key;
+        e.valid = true;
+        e.used = ++sequence_;
+        lastHit_ = victim;
+        return e.value;
+    }
+'''
+
+
 class ExactPerformance(unittest.TestCase):
     def test_frozen_025_and_028_optics_preserved_except_exact_029_hunks(self):
         baseline = json.loads((ROOT / 'tests/baseline-025-optics.json').read_text())
@@ -132,7 +192,13 @@ class ExactPerformance(unittest.TestCase):
         self.assertEqual(digest(gpu_commands(normalized28)), baseline['gpu_commands'])
         frontend029 = json.loads((ROOT / 'tests/baseline-028-to-029-frontend.json').read_text())['files']
         for path, expected in {**baseline['unchanged_files'], **b028['unchanged_files']}.items():
-            if path in frontend029:
+            if path == 'backboard/NGExactCache.h':
+                current = (ROOT / path).read_bytes()
+                after = CACHE_MRU_AFTER.encode()
+                self.assertEqual(current.count(after), 1, path)
+                restored = current.replace(after, CACHE_MRU_BEFORE.encode(), 1)
+                self.assertEqual(hashlib.sha256(restored).hexdigest(), expected, path)
+            elif path in frontend029:
                 restored = (ROOT / path).read_text()
                 for patch in frontend029[path]:
                     self.assertEqual(restored.count(patch['after']), 1, path)
@@ -299,6 +365,43 @@ int main() {
 }
 '''
         self.assertIn('UNIFORM_BYTES_EXACT_OK', compile_run(code))
+
+    def test_mru_hit_checks_one_key_and_preserves_lru_order(self):
+        code = r'''
+#include <cassert>
+#include <cstdio>
+#include "NGExactCache.h"
+struct Key {
+    int id;
+    static inline unsigned comparisons = 0;
+    bool operator==(const Key &other) const { ++comparisons; return id == other.id; }
+};
+int main() {
+    NGExactCache<Key, int, 4> cache;
+    unsigned builds = 0;
+    auto fetch = [&](int id) {
+        assert(cache.get(Key{id}, [&](const Key &k) { ++builds; return k.id; }) == id);
+    };
+    for (int id = 0; id < 4; ++id) fetch(id);
+    fetch(0); // Promote a non-MRU entry at the end of the backing array.
+    Key::comparisons = 0;
+    fetch(0);
+    assert(Key::comparisons == 1 && builds == 4);
+    fetch(4); // Must evict 1, not the just-promoted 0.
+    fetch(0);
+    fetch(2);
+    fetch(3);
+    assert(builds == 5);
+    fetch(1);
+    assert(builds == 6);
+    cache.clear();
+    Key::comparisons = 0;
+    fetch(1);
+    assert(Key::comparisons == 0 && builds == 7);
+    std::puts("CACHE_MRU_LRU_RESET_OK");
+}
+'''
+        self.assertIn('CACHE_MRU_LRU_RESET_OK', compile_run(code))
 
     def test_atomic_route_collisions_concurrency_and_negative_passthrough(self):
         code = (ROOT / 'tests/route-table-test.cpp').read_text()

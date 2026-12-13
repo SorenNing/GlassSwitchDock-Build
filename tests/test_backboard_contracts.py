@@ -32,7 +32,8 @@ class BackboardContracts(unittest.TestCase):
     def test_backboard_render_validates_surfaces_and_stops_encoders(self):
         rnd = (ROOT / 'backboard/NGBackboardRender.mm').read_text()
         self.assertIn('DimensionMatches', rnd)
-        self.assertIn('notify_check', rnd)
+        self.assertIn('notify_register_dispatch', rnd)
+        self.assertNotIn('notify_check(', rnd)
         self.assertIn('stopEncoders', rnd)
         self.assertIn('NGTheseusRenderToDestination', rnd)
         self.assertIn('MTLTextureUsageRenderTarget', rnd)
@@ -47,7 +48,7 @@ class BackboardContracts(unittest.TestCase):
         self.assertEqual(src.count('drawPrimitives:'), 1)
         self.assertIn('id<MTLTexture> textures[5] = { sourceTexture, sourceTexture, clearTex, sourceTexture, clearTex };', src)
         self.assertIn('setFragmentTextures:textures withRange:NSMakeRange(0, 5)', src)
-        self.assertIn('gReusablePassDesc', src)
+        self.assertNotIn('gReusablePassDesc', src)
         self.assertIn('MTLFunctionConstantValues', src)
         self.assertIn('gUniformBuffers', src)
         self.assertIn('setFragmentBuffer:uniformBuffer offset:0 atIndex:0', src)
@@ -55,6 +56,24 @@ class BackboardContracts(unittest.TestCase):
         self.assertIn('setFragmentBuffer:zeroMergeBuffer offset:0 atIndex:1', src)
         self.assertIn('dstW = destinationTexture.width', src)
         self.assertIn('std::atomic', rnd)
+
+    def test_dock_pass_is_thread_local_and_drops_destination(self):
+        src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        for expected in ('pthread_key_create(&gDockPassKey, ReleaseDockPass) == 0',
+                         'pthread_getspecific(gDockPassKey)',
+                         'pthread_setspecific(gDockPassKey, raw) != 0) ReleaseDockPass(raw)',
+                         'texture ? CreateDockPassDesc() : pass',
+                         'loadAction = MTLLoadActionClear;',
+                         'clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);',
+                         'storeAction = MTLStoreActionStore;'):
+            self.assertIn(expected, src)
+        render = src[src.index('BOOL NGTheseusRenderToDestination('):
+                     src.index('void NGTheseusRendererShutdown(')]
+        self.assertEqual(render.count('ScopedUnfairLock guard(&gRenderLock)'), 1)
+        self.assertIn('\n    }\n\n    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc();', render)
+        self.assertRegex(render, r'(?s)@try \{.*?texture = destinationTexture;.*?'
+                                 r'renderCommandEncoderWithDescriptor:finalPass.*?'
+                                 r'@finally \{.*?texture = nil;\n    \}\n    if \(!enc\) return NO;')
 
     def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):
         res = (ROOT / 'backboard/NGBackboardResolver.mm').read_text()

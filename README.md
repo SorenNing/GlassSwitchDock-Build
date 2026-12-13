@@ -4,6 +4,10 @@ Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdoc
 
 Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested lighting/contour adjustments below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
 
+## 0.1.34 — Dock performance backport
+
+Port event-driven geometry caching, thread-local Metal pass descriptor reuse and MRU-first uniform caches from LiquidGlass27. Keep the standalone optics, capture resolution and blending unchanged.
+
 ## 0.1.33 — restore the Clear preset side-band bias
 
 Restore the upstream `bandBias = -0.3` so the original left/right dark band is visible again. No synthetic outline is added. The `0.48×` edge glow, straight-edge black-line removal, shadows, refraction and no-blur GPU fast path are unchanged. Simulator regression compares both sides against a separate zero-bias render.

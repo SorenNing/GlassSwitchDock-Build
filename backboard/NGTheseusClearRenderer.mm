@@ -1,7 +1,10 @@
 #import "NGTheseusClearRenderer.h"
 #include "NGExactCache.h"
+#import <CoreFoundation/CoreFoundation.h>
+#import <dispatch/dispatch.h>
 #import <os/lock.h>
 #include <math.h>
+#include <pthread.h>
 #include <string.h>
 
 #ifndef NG_TESTING
@@ -40,6 +43,7 @@ struct UniformBufferEntry {
 };
 static UniformBufferEntry gUniformBuffers[4]{};
 static uint64_t gUniformBufferSeq = 0;
+static UniformBufferEntry *gLastUniformBuffer = &gUniformBuffers[0];
 static PipelineSet gLastPipelines{};
 static id<MTLLibrary> gPipelineLibrary = nil;
 static MTLPixelFormat gLastDestFormat = MTLPixelFormatInvalid;
@@ -51,8 +55,39 @@ static bool gEmbeddedAttempted = false;
 static id<MTLBuffer> gQuadBuffer = nil;
 static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
-static MTLRenderPassDescriptor *gReusablePassDesc = nil;
 static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
+
+static pthread_key_t gDockPassKey;
+static bool gDockPassKeyReady = false;
+
+static void ReleaseDockPass(void *raw) {
+    CFRelease(raw);
+}
+
+static MTLRenderPassDescriptor *CreateDockPassDesc(void) {
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    return pass;
+}
+
+static MTLRenderPassDescriptor *ThreadLocalDockPassDesc(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gDockPassKeyReady = pthread_key_create(&gDockPassKey, ReleaseDockPass) == 0;
+    });
+    if (!gDockPassKeyReady) return CreateDockPassDesc();
+    if (void *raw = pthread_getspecific(gDockPassKey)) {
+        MTLRenderPassDescriptor *pass = (__bridge MTLRenderPassDescriptor *)raw;
+        // A nested encode must not overwrite the outer encoder's attachment.
+        return pass.colorAttachments[0].texture ? CreateDockPassDesc() : pass;
+    }
+    MTLRenderPassDescriptor *pass = CreateDockPassDesc();
+    void *raw = (__bridge_retained void *)pass;
+    if (raw && pthread_setspecific(gDockPassKey, raw) != 0) ReleaseDockPass(raw);
+    return pass;
+}
 
 static constexpr float kTintSpectrum = 0.5f;
 static constexpr float kBlurSoftnessPt = 0.33f;
@@ -67,6 +102,7 @@ static void ClearUniformBuffersLocked(void) {
         e.valid = false;
     }
     gUniformBufferSeq = 0;
+    gLastUniformBuffer = &gUniformBuffers[0];
 }
 
 static void ResetDeviceCacheLocked(id<MTLDevice> device) {
@@ -77,7 +113,6 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
-    gReusablePassDesc = nil;
     gPipelinesByFormat = [NSMutableDictionary dictionary];
     gUniformCache.clear();
     ClearUniformBuffersLocked();
@@ -89,10 +124,16 @@ static void ResetDeviceCacheLocked(id<MTLDevice> device) {
 static id<MTLBuffer> EnsureUniformBufferLocked(id<MTLDevice> device,
                                                const NGRenderUniformKey &key,
                                                NGTheseusGlassParams *outFallback) {
+    UniformBufferEntry &mru = *gLastUniformBuffer;
+    if (mru.valid && mru.key == key && mru.buffer) {
+        mru.used = ++gUniformBufferSeq;
+        return mru.buffer;
+    }
     UniformBufferEntry *victim = &gUniformBuffers[0];
     for (auto &e : gUniformBuffers) {
-        if (e.valid && e.key == key && e.buffer) {
+        if (&e != &mru && e.valid && e.key == key && e.buffer) {
             e.used = ++gUniformBufferSeq;
+            gLastUniformBuffer = &e;
             return e.buffer;
         }
         if (!e.valid || (victim->valid && e.used < victim->used)) victim = &e;
@@ -106,6 +147,7 @@ static id<MTLBuffer> EnsureUniformBufferLocked(id<MTLDevice> device,
         victim->buffer = buf;
         victim->used = ++gUniformBufferSeq;
         victim->valid = true;
+        gLastUniformBuffer = victim;
         return buf;
     }
     if (outFallback) *outFallback = uniforms.glass;
@@ -451,7 +493,6 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     id<MTLBuffer> zeroMergeBuffer = nil;
     id<MTLBuffer> uniformBuffer = nil;
     id<MTLTexture> clearTex = nil;
-    MTLRenderPassDescriptor *finalPass = nil;
 
     {
         ScopedUnfairLock guard(&gRenderLock);
@@ -465,25 +506,16 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
 
         if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
         uniformBuffer = EnsureUniformBufferLocked(device, uniformKey, &fallbackParams);
-        finalPass = gReusablePassDesc;
-        gReusablePassDesc = nil;
     }
 
-    if (!finalPass) {
-        finalPass = [MTLRenderPassDescriptor renderPassDescriptor];
-        finalPass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        finalPass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-        finalPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    }
-    finalPass.colorAttachments[0].texture = destinationTexture;
-
-    id<MTLRenderCommandEncoder> enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
-    finalPass.colorAttachments[0].texture = nil;
-    {
-        ScopedUnfairLock guard(&gRenderLock);
-        if (gDevice == device && !gReusablePassDesc) {
-            gReusablePassDesc = finalPass;
-        }
+    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc();
+    id<MTLRenderCommandEncoder> enc = nil;
+    @try {
+        finalPass.colorAttachments[0].texture = destinationTexture;
+        enc = [commandBuffer renderCommandEncoderWithDescriptor:finalPass];
+    } @finally {
+        // A thread can outlive the destination texture and even renderer shutdown.
+        finalPass.colorAttachments[0].texture = nil;
     }
     if (!enc) return NO;
 
@@ -513,7 +545,6 @@ void NGTheseusRendererShutdown(void) {
     gQuadBuffer = nil;
     gZeroMergeBuffer = nil;
     gClear1x1 = nil;
-    gReusablePassDesc = nil;
     gPipelinesByFormat = nil;
     gUniformCache.clear();
     ClearUniformBuffersLocked();
