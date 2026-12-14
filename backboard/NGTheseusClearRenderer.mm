@@ -1,9 +1,10 @@
 #import "NGTheseusClearRenderer.h"
 #include "NGExactCache.h"
-#import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 #import <os/lock.h>
+#include <atomic>
 #include <math.h>
+#include <new>
 #include <pthread.h>
 #include <string.h>
 
@@ -57,11 +58,58 @@ static id<MTLBuffer> gZeroMergeBuffer = nil;
 static id<MTLTexture> gClear1x1 = nil;
 static NSMutableDictionary<NSNumber *, NSArray *> *gPipelinesByFormat = nil;
 
-static pthread_key_t gDockPassKey;
-static bool gDockPassKeyReady = false;
+// A thread retains at most one resource set. Never cache per-frame textures or
+// command buffers. An epoch invalidates every set on device/library changes.
+static std::atomic<uint64_t> gRenderResourceEpoch{1};
 
-static void ReleaseDockPass(void *raw) {
-    CFRelease(raw);
+struct DockThreadState {
+    MTLRenderPassDescriptor *pass = nil;
+    uint64_t epoch = 0;
+    id<MTLDevice> device = nil;
+    id<MTLLibrary> explicitLibrary = nil;
+    MTLPixelFormat format = MTLPixelFormatInvalid;
+    NGRenderUniformKey key{};
+    PipelineSet pipes{};
+    id<MTLBuffer> quad = nil;
+    id<MTLBuffer> zeroMerge = nil;
+    id<MTLBuffer> uniforms = nil;
+    id<MTLTexture> clear = nil;
+
+    void invalidate() {
+        epoch = 0;
+        device = nil;
+        explicitLibrary = nil;
+        pipes = {};
+        quad = nil;
+        zeroMerge = nil;
+        uniforms = nil;
+        clear = nil;
+    }
+};
+
+static pthread_key_t gDockThreadKey;
+static bool gDockThreadKeyReady = false;
+
+static void ReleaseDockThreadState(void *raw) {
+    delete static_cast<DockThreadState *>(raw);
+}
+
+static DockThreadState *CurrentDockThreadState(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gDockThreadKeyReady = pthread_key_create(&gDockThreadKey, ReleaseDockThreadState) == 0;
+    });
+    if (!gDockThreadKeyReady) return nullptr;
+    if (void *raw = pthread_getspecific(gDockThreadKey)) {
+        return static_cast<DockThreadState *>(raw);
+    }
+    DockThreadState *state = new (std::nothrow) DockThreadState;
+    if (!state) return nullptr;
+    if (pthread_setspecific(gDockThreadKey, state) != 0) {
+        delete state;
+        return nullptr;
+    }
+    return state;
 }
 
 static MTLRenderPassDescriptor *CreateDockPassDesc(void) {
@@ -72,21 +120,11 @@ static MTLRenderPassDescriptor *CreateDockPassDesc(void) {
     return pass;
 }
 
-static MTLRenderPassDescriptor *ThreadLocalDockPassDesc(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        gDockPassKeyReady = pthread_key_create(&gDockPassKey, ReleaseDockPass) == 0;
-    });
-    if (!gDockPassKeyReady) return CreateDockPassDesc();
-    if (void *raw = pthread_getspecific(gDockPassKey)) {
-        MTLRenderPassDescriptor *pass = (__bridge MTLRenderPassDescriptor *)raw;
-        // A nested encode must not overwrite the outer encoder's attachment.
-        return pass.colorAttachments[0].texture ? CreateDockPassDesc() : pass;
-    }
-    MTLRenderPassDescriptor *pass = CreateDockPassDesc();
-    void *raw = (__bridge_retained void *)pass;
-    if (raw && pthread_setspecific(gDockPassKey, raw) != 0) ReleaseDockPass(raw);
-    return pass;
+static MTLRenderPassDescriptor *ThreadLocalDockPassDesc(DockThreadState *state) {
+    if (!state) return CreateDockPassDesc();
+    if (!state->pass) state->pass = CreateDockPassDesc();
+    // A nested encode must not overwrite the outer encoder's attachment.
+    return state->pass.colorAttachments[0].texture ? CreateDockPassDesc() : state->pass;
 }
 
 static constexpr float kTintSpectrum = 0.5f;
@@ -107,6 +145,7 @@ static void ClearUniformBuffersLocked(void) {
 
 static void ResetDeviceCacheLocked(id<MTLDevice> device) {
     if (gDevice == device) return;
+    gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
     gDevice = device;
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;
@@ -219,6 +258,7 @@ static bool EnsurePipelinesLocked(id<MTLDevice> device,
                                   PipelineSet *outSet) {
     if (!library || destFormat == MTLPixelFormatInvalid) return false;
     if (gPipelineLibrary != library) {
+        gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
         gPipelineLibrary = library;
         gPipelinesByFormat = [NSMutableDictionary dictionary];
         gLastPipelines = {};
@@ -457,8 +497,8 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     if (!device || !commandBuffer || !sourceTexture || !destinationTexture) return NO;
     if (!(sourceTexture.usage & MTLTextureUsageShaderRead)) return NO;
     if (!(destinationTexture.usage & MTLTextureUsageRenderTarget)) return NO;
-    if (commandBuffer.status != MTLCommandBufferStatusNotEnqueued &&
-        commandBuffer.status != MTLCommandBufferStatusEnqueued) return NO;
+    const MTLCommandBufferStatus status = commandBuffer.status;
+    if (status != MTLCommandBufferStatusNotEnqueued && status != MTLCommandBufferStatusEnqueued) return NO;
 
     NSUInteger srcW = sourceTexture.width;
     NSUInteger srcH = sourceTexture.height;
@@ -485,7 +525,7 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     double originY = dstH > srcH ? (double)(dstH - srcH) * 0.5 : 0.0;
     const NGRenderUniformKey uniformKey{vpW, vpH, radiusPt, pixelsPerPoint,
                                         0.0f, isDark, continuousCapsule};
-    NGTheseusGlassParams fallbackParams{};
+    NGTheseusGlassParams fallbackParams{}; // Preserve the 0.1.34 inline-buffer fallback bytes.
     MTLPixelFormat destFormat = destinationTexture.pixelFormat;
 
     PipelineSet pipes{};
@@ -494,7 +534,20 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
     id<MTLBuffer> uniformBuffer = nil;
     id<MTLTexture> clearTex = nil;
 
-    {
+    DockThreadState *thread = CurrentDockThreadState();
+    // Preserve the existing lifetime path for unretained command buffers.
+    const bool canReuseResources = thread && commandBuffer.retainedReferences;
+    const uint64_t epoch = gRenderResourceEpoch.load(std::memory_order_acquire);
+    if (thread && thread->epoch != epoch) thread->invalidate();
+    if (canReuseResources && thread->epoch == epoch && thread->device == device &&
+        thread->explicitLibrary == explicitLibrary && thread->format == destFormat &&
+        thread->key == uniformKey) {
+        pipes = thread->pipes;
+        quadBuffer = thread->quad;
+        zeroMergeBuffer = thread->zeroMerge;
+        uniformBuffer = thread->uniforms;
+        clearTex = thread->clear;
+    } else {
         ScopedUnfairLock guard(&gRenderLock);
         ResetDeviceCacheLocked(device);
         id<MTLLibrary> library = EnsureLibraryLocked(device, explicitLibrary);
@@ -506,9 +559,21 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
 
         if (!EnsurePipelinesLocked(device, library, destFormat, &pipes)) return NO;
         uniformBuffer = EnsureUniformBufferLocked(device, uniformKey, &fallbackParams);
+        if (canReuseResources && uniformBuffer) {
+            thread->device = device;
+            thread->explicitLibrary = explicitLibrary;
+            thread->format = destFormat;
+            thread->key = uniformKey;
+            thread->pipes = pipes;
+            thread->quad = quadBuffer;
+            thread->zeroMerge = zeroMergeBuffer;
+            thread->uniforms = uniformBuffer;
+            thread->clear = clearTex;
+            thread->epoch = gRenderResourceEpoch.load(std::memory_order_relaxed);
+        }
     }
 
-    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc();
+    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc(thread);
     id<MTLRenderCommandEncoder> enc = nil;
     @try {
         finalPass.colorAttachments[0].texture = destinationTexture;
@@ -539,6 +604,7 @@ BOOL NGTheseusRenderToDestination(id<MTLDevice> device,
 
 void NGTheseusRendererShutdown(void) {
     ScopedUnfairLock guard(&gRenderLock);
+    gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel);
     gDevice = nil;
     gEmbeddedLibrary = nil;
     gEmbeddedAttempted = false;

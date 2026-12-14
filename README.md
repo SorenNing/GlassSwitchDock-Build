@@ -4,6 +4,10 @@ Author / Maintainer: **Ning**. Package identity remains `com.ning.glassswitchdoc
 
 Desktop Dock and Floating Dock use Theseus Clear with the explicitly requested lighting/contour adjustments below. SpringBoard owns the icons, gestures and layout. The sole setting remains **启用 Dock 玻璃**, enabled by default.
 
+## 0.1.35 — reduce CPU contention without changing optics
+
+Retained-reference Metal command buffers can reuse one exact-key immutable resource set per encoding thread without entering the shared render lock on a hit. Device, library or shutdown changes invalidate the sets. Unretained command buffers and misses keep the locked path. No frame pixels are cached. The frontend skips redundant work when disabled or outside an appearance handoff. Shader source, capture resolution, blending, shadows and animation policy remain unchanged.
+
 ## 0.1.34 — Dock performance backport
 
 Port event-driven geometry caching, thread-local Metal pass descriptor reuse and MRU-first uniform caches from LiquidGlass27. Keep the standalone optics, capture resolution and blending unchanged.

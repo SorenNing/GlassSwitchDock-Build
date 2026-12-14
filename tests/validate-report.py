@@ -29,6 +29,7 @@ BACKBOARD = (
     'backboard.gpu.dark_mode_renders',
     'backboard.gpu.padded_destination_centered_viewport',
     'backboard.gpu.pool_stress_12_frames',
+    'backboard.gpu.thread_resource_cache_pixel_exact',
     'backboard.gpu.optics029_expected_byte_exact_12_scenes',
     'backboard.gpu.optics029_face_alpha_rim_health',
     'backboard.gpu.optics029_high_frequency_no_blur',

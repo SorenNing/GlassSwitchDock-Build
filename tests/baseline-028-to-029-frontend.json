@@ -4,6 +4,14 @@
   "files": {
     "src/NGDock.mm": [
       {
+        "before": "    if (NGDockAppearanceHolds(binding.appearance, CACurrentMediaTime(), presented, clamped)) {",
+        "after": "    if (presented && NGDockAppearanceHolds(binding.appearance, CACurrentMediaTime(), presented, clamped)) {"
+      },
+      {
+        "before": "    uint64_t readyState = NGBackboardReadyState();\n    if (!NGDockEnabled() || readyState == NG_DOCK_READY_OFF) {\n        NGRemoveDock(dock);\n        return;\n    }",
+        "after": "    if (!NGDockEnabled()) {\n        if (binding) NGRemoveDock(dock);\n        return;\n    }\n    uint64_t readyState = NGBackboardReadyState();\n    if (readyState == NG_DOCK_READY_OFF) {\n        if (binding) NGRemoveDock(dock);\n        return;\n    }"
+      },
+      {
         "before": "static void NGPublishDockGeometry(BOOL isFloating, uint64_t packed);\nstatic UIView *NGDockBackground(UIView *dock);\nstatic NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshVariant);\nstatic void NGDockRestore(NGDockBinding *binding);\nstatic void NGDockApplyVisibility(NGDockBinding *binding, BOOL active);\n",
         "after": "static void NGPublishDockGeometry(BOOL isFloating, uint64_t packed);\nstatic UIView *NGDockBackground(UIView *dock);\nstatic Class NGBackdropLayerClass(void);\nstatic Class NGFilterClass(void);\nstatic NSString *NGFilterNameForDock(BOOL isFloating, BOOL isDark, BOOL refreshVariant);\nstatic float NGDockTargetShadowOpacity(BOOL isDark, CGFloat alpha);\nstatic void NGDockRestoreShadow(NGDockBinding *binding);\nstatic void NGDockSyncShadowOpacity(NGDockBinding *binding, BOOL isDark);\nstatic void NGDockUpdateShadow(NGDockBinding *binding, UIView *dock, UIView *background, CGFloat radius, BOOL isDark);\nstatic void NGDockRestore(NGDockBinding *binding);\nstatic void NGDockApplyVisibility(NGDockBinding *binding, BOOL active);\n"
       },

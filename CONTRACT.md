@@ -1,6 +1,10 @@
 # Exact-output Dock build contract
 
-## Current 0.1.33 scoped override
+## Current 0.1.35 performance-only scope
+
+Preserve the shipped 0.1.34 optical settings, native capture precision, viewport, render-pass actions, blending and transition policy. Optimize exact resource lookup only; cache hits, key changes and a same-device renderer reset must render the same pixels as a cold encode. The earlier independent optical regression is unchanged.
+
+## 0.1.33 scoped override
 
 Relative to 0.1.32 the sole production optical change is `glassRim.w = -0.3` (upstream Clear side-band bias). Require visible darkening on both sides against a zero-bias control; retain the top/bottom straight-edge, glow and shadow gates below.
 

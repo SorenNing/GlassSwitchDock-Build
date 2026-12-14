@@ -537,6 +537,38 @@ static void NGRunBackboardMetalTests(NGRecorder *r, UIView *root, dispatch_block
     }
     [r check:stressOK name:@"backboard.gpu.pool_stress_12_frames" evidence:@{@"frames": @12, @"multiSize": @YES, @"passed": @(stressOK)}];
 
+    // Exercise a cold encode, a retained-reference cache hit, and a cold
+    // encode after invalidation on the same thread/device. Do not relax pixels.
+    std::vector<uint8_t> coldPixels;
+    BOOL reuseOK = YES;
+    for (unsigned i = 0; i < 3; ++i) {
+        if (i == 0 || i == 2) NGTheseusRendererShutdown();
+        id<MTLCommandBuffer> cb = [queue commandBuffer];
+        if (!cb.retainedReferences ||
+            !NGTheseusRenderToDestination(device, library, cb, blueSrc, stressDstA, &dockGeo, false)) {
+            reuseOK = NO;
+            break;
+        }
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+            reuseOK = NO;
+            break;
+        }
+        auto pixels = NGReadTextureBGRA(stressDstA);
+        if (pixels.size() != wPx * hPx * 4) {
+            reuseOK = NO;
+            break;
+        }
+        if (i == 0) coldPixels.swap(pixels);
+        else if (pixels != coldPixels) {
+            reuseOK = NO;
+            break;
+        }
+    }
+    [r check:reuseOK name:@"backboard.gpu.thread_resource_cache_pixel_exact"
+        evidence:@{@"comparedBytesPerFrame": @(coldPixels.size()), @"pixelExact": @(reuseOK)}];
+
     // Independent fixed-028 uniforms + handwritten 029 specification and a
     // separately generated one-tap shader (never production-derived params).
     // Both themes/shapes, scales, odd/padded sizes and high-frequency input.

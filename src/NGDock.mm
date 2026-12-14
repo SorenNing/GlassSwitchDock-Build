@@ -670,7 +670,7 @@ BOOL NGDockHandleBackgroundAlpha(UIView *dock, CGFloat alpha) {
     }
     binding.pendingBackgroundAlpha = clamped;
     BOOL presented = (binding.appearance.until > 0.0) ? NGDockIsPresented(dock) : NO;
-    if (NGDockAppearanceHolds(binding.appearance, CACurrentMediaTime(), presented, clamped)) {
+    if (presented && NGDockAppearanceHolds(binding.appearance, CACurrentMediaTime(), presented, clamped)) {
         // The plugin already owns the material: do not mirror Apple's outgoing material fade.
         clamped = binding.appearance.alpha;
     } else if (!presented) {
@@ -701,9 +701,13 @@ void NGRefreshDock(UIView *dock) {
     if (!NSThread.isMainThread || ![dock isKindOfClass:UIView.class]) return;
     NGDockBinding *binding = objc_getAssociatedObject(dock, &kNGDockBindingKey);
     if (!binding) [NGSeenDocks() addObject:dock];
+    if (!NGDockEnabled()) {
+        if (binding) NGRemoveDock(dock);
+        return;
+    }
     uint64_t readyState = NGBackboardReadyState();
-    if (!NGDockEnabled() || readyState == NG_DOCK_READY_OFF) {
-        NGRemoveDock(dock);
+    if (readyState == NG_DOCK_READY_OFF) {
+        if (binding) NGRemoveDock(dock);
         return;
     }
     if (!dock.window) {

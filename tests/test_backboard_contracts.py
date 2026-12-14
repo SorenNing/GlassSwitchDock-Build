@@ -59,10 +59,10 @@ class BackboardContracts(unittest.TestCase):
 
     def test_dock_pass_is_thread_local_and_drops_destination(self):
         src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
-        for expected in ('pthread_key_create(&gDockPassKey, ReleaseDockPass) == 0',
-                         'pthread_getspecific(gDockPassKey)',
-                         'pthread_setspecific(gDockPassKey, raw) != 0) ReleaseDockPass(raw)',
-                         'texture ? CreateDockPassDesc() : pass',
+        for expected in ('pthread_key_create(&gDockThreadKey, ReleaseDockThreadState) == 0',
+                         'pthread_getspecific(gDockThreadKey)',
+                         'pthread_setspecific(gDockThreadKey, state) != 0',
+                         'texture ? CreateDockPassDesc() : state->pass',
                          'loadAction = MTLLoadActionClear;',
                          'clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);',
                          'storeAction = MTLStoreActionStore;'):
@@ -70,10 +70,28 @@ class BackboardContracts(unittest.TestCase):
         render = src[src.index('BOOL NGTheseusRenderToDestination('):
                      src.index('void NGTheseusRendererShutdown(')]
         self.assertEqual(render.count('ScopedUnfairLock guard(&gRenderLock)'), 1)
-        self.assertIn('\n    }\n\n    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc();', render)
+        self.assertIn('\n    }\n\n    MTLRenderPassDescriptor *finalPass = ThreadLocalDockPassDesc(thread);', render)
         self.assertRegex(render, r'(?s)@try \{.*?texture = destinationTexture;.*?'
                                  r'renderCommandEncoderWithDescriptor:finalPass.*?'
                                  r'@finally \{.*?texture = nil;\n    \}\n    if \(!enc\) return NO;')
+
+    def test_thread_resources_are_exact_and_epoch_scoped(self):
+        src = (ROOT / 'backboard/NGTheseusClearRenderer.mm').read_text()
+        render = src[src.index('BOOL NGTheseusRenderToDestination('):src.index('void NGTheseusRendererShutdown(')]
+        lookup, slow = render.split('ScopedUnfairLock guard(&gRenderLock);', 1)
+        for fragment in ('thread && commandBuffer.retainedReferences',
+                         'gRenderResourceEpoch.load(std::memory_order_acquire)',
+                         'thread->epoch == epoch && thread->device == device',
+                         'thread->explicitLibrary == explicitLibrary && thread->format == destFormat',
+                         'thread->key == uniformKey'):
+            self.assertIn(fragment, lookup)
+        self.assertNotIn('thread->epoch = gRenderResourceEpoch.load', lookup)
+        self.assertIn('if (canReuseResources && uniformBuffer)', slow)
+        self.assertIn('setFragmentBytes:&fallbackParams length:sizeof(fallbackParams)', slow)
+        self.assertEqual(src.count('gRenderResourceEpoch.fetch_add(1, std::memory_order_acq_rel)'), 3)
+        state = src[src.index('struct DockThreadState {'):src.index('static pthread_key_t gDockThreadKey;')]
+        for forbidden in ('MTLCommandBuffer', 'sourceTexture', 'destinationTexture'):
+            self.assertNotIn(forbidden, state)
 
     def test_resolver_tolerates_hooked_edge_info_for_coexistence(self):
         res = (ROOT / 'backboard/NGBackboardResolver.mm').read_text()
